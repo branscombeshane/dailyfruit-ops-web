@@ -4,11 +4,15 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Daily Fruit Ops</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8D%8A%3C/text%3E%3C/svg%3E">
+<link rel="icon" href="icons/favicon.ico?v=1" sizes="any">
+<link rel="icon" href="icons/favicon-32.png?v=1" sizes="32x32" type="image/png">
+<link rel="icon" href="icons/favicon-16.png?v=1" sizes="16x16" type="image/png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=1">
+<meta name="theme-color" content="#DE6D2A">
 <style>
   :root {
     --bg: #f5f6f4; --panel: #fff; --ink: #1d2420; --muted: #66706a; --line: #e1e5e1;
-    --brand: #2f7d32; --brand-ink: #fff; --brand-soft: #e8f3e8; --warn: #b26a00; --bad: #b3261e; --skip: #9aa29d;
+    --brand: #DE6D2A; --brand-ink: #fff; --brand-soft: #fbeadf; --green: #2f7d32; --green-soft: #e8f3e8; --warn: #b26a00; --bad: #b3261e; --skip: #9aa29d;
     --radius: 8px; font-size: 14px;
   }
   * { box-sizing: border-box; }
@@ -23,7 +27,10 @@
   input, select, textarea { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: #fff; }
   input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
   header { display: flex; align-items: center; gap: 16px; padding: 0 20px; height: 56px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
-  header .brand { font-weight: 700; color: var(--brand); white-space: nowrap; }
+  header .brand { display: flex; align-items: center; gap: 8px; white-space: nowrap; font-weight: 600; color: var(--muted); }
+  header .brand img { height: 30px; width: auto; display: block; }
+  .login .logo { display: block; width: 100%; max-width: 320px; margin: 0 auto 18px; }
+  .login h2 { font-size: 15px; text-align: center; color: var(--muted); font-weight: 600; margin: 0 0 18px; }
   nav { display: flex; gap: 2px; flex: 1; overflow-x: auto; }
   nav button { border: none; background: none; padding: 18px 12px; border-radius: 0; border-bottom: 3px solid transparent; color: var(--muted); }
   nav button.active { color: var(--ink); border-bottom-color: var(--brand); font-weight: 600; }
@@ -52,10 +59,10 @@
   .muted { color: var(--muted); }
   .badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: #eef0ee; color: var(--muted); margin-left: 4px; }
   .badge.manual { background: #fff3e0; color: var(--warn); }
-  .badge.green { background: var(--brand-soft); color: var(--brand); }
+  .badge.green { background: var(--green-soft); color: var(--green); }
   .empty { padding: 28px; text-align: center; color: var(--muted); }
   .login { max-width: 380px; margin: 10vh auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 28px; }
-  .login h1 { color: var(--brand); }
+  .login h1 { font-size: 18px; }
   form.stack { display: grid; gap: 10px; }
   form.stack label, .field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
   form.stack label > *, .field > * { font-size: 14px; color: var(--ink); }

@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-11-30.2';
+const APP_VERSION = '2026-11-30.3';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -74,6 +74,7 @@ function dialog(title, body, actions) {
   document.body.append(dlg); dlg.showModal();
   return dlg;
 }
+const logo = () => h('img', { class: 'logo', src: 'icons/daily-fruit-logo.png?v=1', alt: 'Daily Fruit' });
 const field = (label, input) => h('label', { class: 'field' }, label, input);
 
 // ------------------------------------------------------------------------------------------------
@@ -100,7 +101,7 @@ function showLogin(message) {
       toast('Check your e-mail for a link to set a new password.');
     } catch (err) { fail(err); }
   } }, 'Forgot password?'));
-  mount(h('div', { class: 'login' }, h('h1', {}, '🍊 Daily Fruit Ops'), message ? h('p', { class: 'note' }, message) : null, form,
+  mount(h('div', { class: 'login' }, logo(), h('h2', {}, 'Operations'), message ? h('p', { class: 'note' }, message) : null, form,
     h('p', { class: 'muted', style: 'font-size:12px;margin-top:18px' }, 'Version ' + APP_VERSION)));
 }
 
@@ -119,7 +120,7 @@ function showSetPassword() {
     } catch (err) { fail(err); }
   } }, field('New password (at least 8 characters)', pw), field('Type it again', pw2),
   h('button', { class: 'primary', type: 'submit' }, 'Save password'));
-  mount(h('div', { class: 'login' }, h('h1', {}, 'Set your password'), form));
+  mount(h('div', { class: 'login' }, logo(), h('h1', {}, 'Set your password'), form));
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -134,7 +135,7 @@ async function start() {
     const uid = state.session.user.id;
     state.me = (await q(sb.from('staff').select('*').eq('user_id', uid).maybeSingle())) || null;
     if (!state.me || !state.me.active) {
-      mount(h('div', { class: 'login' }, h('h1', {}, 'No access yet'),
+      mount(h('div', { class: 'login' }, logo(), h('h1', {}, 'No access yet'),
         h('p', {}, 'You are signed in as ', h('b', {}, state.session.user.email), ', but an admin has not given you access yet.'),
         h('button', { onclick: () => sb.auth.signOut() }, 'Sign out')));
       return;
@@ -160,7 +161,7 @@ function renderShell() {
       renderTab();
     } }, label)));
   const main = h('main', { id: 'main' });
-  mount(h('div', {}, h('header', {}, h('div', { class: 'brand' }, '🍊 Daily Fruit Ops'), branchSel, nav,
+  mount(h('div', {}, h('header', {}, h('div', { class: 'brand' }, h('img', { src: 'icons/daily-fruit-logo.png?v=1', alt: 'Daily Fruit' }), 'Ops'), branchSel, nav,
     h('div', { class: 'who' }, state.me.full_name, h('button', { onclick: () => sb.auth.signOut() }, 'Sign out'))), main));
   renderTab();
 }
