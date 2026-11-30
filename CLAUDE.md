@@ -1,6 +1,7 @@
 # dailyfruit-ops-web: rules (PUBLIC repo)
 
-The screens of the Daily Fruit ops app, served by GitHub Pages from `main` (root). The database and
+The screens of the Daily Fruit ops app, served by GitHub Pages from `main` (root) at
+https://trays.dailyfruit.co.za (the `CNAME` file; DNS: CNAME `trays` -> `branscombeshane.github.io`). The database and
 server code live in the PRIVATE repo `branscombeshane/dailyfruit-ops` (read its CLAUDE.md).
 
 - This repo is public: no secrets, no customer data, no server code, nothing from the private repo.
