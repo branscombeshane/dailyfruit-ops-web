@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Daily Fruit Ops</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8D%8A%3C/text%3E%3C/svg%3E">
+<style>
+  :root {
+    --bg: #f5f6f4; --panel: #fff; --ink: #1d2420; --muted: #66706a; --line: #e1e5e1;
+    --brand: #2f7d32; --brand-ink: #fff; --brand-soft: #e8f3e8; --warn: #b26a00; --bad: #b3261e; --skip: #9aa29d;
+    --radius: 8px; font-size: 14px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--ink); }
+  button, input, select, textarea { font: inherit; }
+  button { cursor: pointer; border: 1px solid var(--line); background: var(--panel); border-radius: 6px; padding: 6px 12px; }
+  button:hover { border-color: var(--brand); }
+  button.primary { background: var(--brand); color: var(--brand-ink); border-color: var(--brand); }
+  button.danger { color: var(--bad); }
+  button.link { border: none; background: none; color: var(--brand); padding: 0; text-decoration: underline; }
+  button:disabled { opacity: .5; cursor: default; }
+  input, select, textarea { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: #fff; }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
+  header { display: flex; align-items: center; gap: 16px; padding: 0 20px; height: 56px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+  header .brand { font-weight: 700; color: var(--brand); white-space: nowrap; }
+  nav { display: flex; gap: 2px; flex: 1; overflow-x: auto; }
+  nav button { border: none; background: none; padding: 18px 12px; border-radius: 0; border-bottom: 3px solid transparent; color: var(--muted); }
+  nav button.active { color: var(--ink); border-bottom-color: var(--brand); font-weight: 600; }
+  header .who { color: var(--muted); white-space: nowrap; display: flex; gap: 10px; align-items: center; }
+  main { padding: 20px; max-width: 1400px; margin: 0 auto; }
+  h1 { font-size: 20px; margin: 0 0 16px; }
+  h2 { font-size: 16px; margin: 20px 0 10px; }
+  .toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
+  .toolbar .spacer { flex: 1; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .tile { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 12px 14px; }
+  .tile .label { color: var(--muted); font-size: 12px; }
+  .tile .value { font-size: 22px; font-weight: 700; margin-top: 2px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 0; overflow: hidden; margin-bottom: 16px; }
+  .panel > .head { padding: 10px 14px; border-bottom: 1px solid var(--line); display: flex; gap: 8px; align-items: center; font-weight: 600; }
+  .panel > .head .muted { font-weight: 400; }
+  .cols { display: grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr); gap: 16px; align-items: start; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfa; }
+  tr:last-child td { border-bottom: none; }
+  tbody tr.click { cursor: pointer; }
+  tbody tr.click:hover { background: var(--brand-soft); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.skipped td { color: var(--skip); text-decoration: line-through; }
+  .muted { color: var(--muted); }
+  .badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: #eef0ee; color: var(--muted); margin-left: 4px; }
+  .badge.manual { background: #fff3e0; color: var(--warn); }
+  .badge.green { background: var(--brand-soft); color: var(--brand); }
+  .empty { padding: 28px; text-align: center; color: var(--muted); }
+  .login { max-width: 380px; margin: 10vh auto; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 28px; }
+  .login h1 { color: var(--brand); }
+  form.stack { display: grid; gap: 10px; }
+  form.stack label, .field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+  form.stack label > *, .field > * { font-size: 14px; color: var(--ink); }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .days { display: flex; gap: 6px; flex-wrap: wrap; }
+  .days label { display: flex; gap: 4px; align-items: center; font-size: 13px; color: var(--ink); }
+  dialog { border: none; border-radius: var(--radius); padding: 0; width: min(560px, 94vw); box-shadow: 0 10px 40px rgba(0,0,0,.25); }
+  dialog::backdrop { background: rgba(0,0,0,.3); }
+  dialog .dhead { padding: 14px 18px; border-bottom: 1px solid var(--line); font-weight: 600; }
+  dialog .dbody { padding: 18px; }
+  dialog .dfoot { padding: 12px 18px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; }
+  #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 6px; display: none; z-index: 50; max-width: 90vw; }
+  #toast.bad { background: var(--bad); }
+  .loading { padding: 28px; text-align: center; color: var(--muted); }
+  .loading::before { content: ""; display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border: 2px solid var(--line); border-top-color: var(--brand); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  .detail { display: grid; gap: 16px; }
+  .note { background: #fffbea; border: 1px solid #f0e3a8; border-radius: 6px; padding: 10px 12px; font-size: 13px; }
+  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div id="app"><div class="loading">Loading…</div></div>
+<div id="toast"></div>
+<script src="vendor/supabase-js-2.119.2.js"></script>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
