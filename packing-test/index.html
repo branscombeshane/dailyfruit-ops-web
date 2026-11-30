@@ -1457,7 +1457,7 @@
 // tablets that are never reloaded by hand still get new builds - needed for the move of the server to Supabase.
 const SITE_VERSION = '2026-12-01.1';
 const APP_CONFIG = {
-  API_URL: 'https://cswxhdjnpnnfidouhcpd.supabase.co/functions/v1/packing', // Supabase (switch-over); was the Apps Script /exec URL
+  API_URL: 'https://cswxhdjnpnnfidouhcpd.supabase.co/functions/v1/packing?forceFunctionRegion=eu-central-1', // Supabase, pinned to Frankfurt next to the database (switch-over); was the Apps Script /exec URL
   // 27 Nov 2026: Blendid manufacturing/stock runs in its own Apps Script app (BlendidMfgPrivate); the actions in
   // MFG_ACTIONS go there, everything else (incl. blendidRefreshDemand - the Sage read stays in Packing) to API_URL.
   MFG_API_URL: 'https://script.google.com/macros/s/AKfycbyDFFw35FR4NXG_FSCeSrqFQDK8Y3fWTglsXqTTSmszSNJA5VM3k-c7u3H5niQxrJWH/exec'
