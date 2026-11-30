@@ -2,5 +2,5 @@
 // protects the data). NEVER put the secret / service-role key here: this repo is public.
 window.DFO_CONFIG = {
   url: 'https://cswxhdjnpnnfidouhcpd.supabase.co',
-  publishableKey: 'PASTE_PUBLISHABLE_KEY_HERE',
+  publishableKey: 'sb_publishable_9jXxPTtzV5gFlEUTItImEQ_PpH4_djh',
 };
