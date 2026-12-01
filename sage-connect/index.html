@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Connect to Sage</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 460px; margin: 40px auto; padding: 0 16px; color: #222; }
+  h1 { font-size: 22px; margin-bottom: 4px; }
+  .sub { color: #666; margin-top: 0; }
+  label { display: block; margin: 14px 0 4px; font-weight: 600; }
+  input { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border: 1px solid #bbb; border-radius: 6px; }
+  button { margin-top: 18px; padding: 12px 18px; font-size: 16px; border: 0; border-radius: 6px; background: #2e7d32; color: #fff; cursor: pointer; }
+  button[disabled] { opacity: .6; cursor: wait; }
+  .msg { padding: 12px 14px; border-radius: 6px; margin: 16px 0; }
+  .ok { background: #e8f5e9; color: #1b5e20; }
+  .err { background: #fdecea; color: #b71c1c; }
+  .apps a { margin-right: 14px; }
+  .apps a.on { font-weight: 700; color: #222; text-decoration: none; }
+  small { color: #666; }
+</style>
+</head>
+<body>
+<h1>Connect to Sage</h1>
+<p class="sub" id="sub"></p>
+<p class="apps"><a href="?app=packing" id="a-packing">Daily Fruit Packing</a><a href="?app=blendid" id="a-blendid">Blendid</a></p>
+<div id="result" class="msg" hidden></div>
+<form id="f" method="post">
+  <label for="u">Name</label>
+  <input id="u" name="userName" autocomplete="username" required>
+  <label for="p" id="pl"></label>
+  <input id="p" type="password" required>
+  <button id="go">Continue to Sage</button>
+  <p><small>Sage then asks for its own login and verification code. Sage ends a sign-in after 30 days; you get a reminder before then.</small></p>
+</form>
+<script>
+// Sage sign-in for the Supabase servers (1 Dec 2026): Supabase cannot show web pages from its own address, so this page holds
+// the form. It posts straight to the app's server, which checks the Admin login, sends you to Sage and, once Sage answers,
+// sends you back here with the result (?result=connected or ?error=...). No data is kept on this page.
+var APPS = {
+  packing: { name: 'Daily Fruit Packing', url: 'https://cswxhdjnpnnfidouhcpd.supabase.co/functions/v1/packing?sage=start', secret: 'userPin', label: 'PIN', who: 'a Packing Admin' },
+  blendid: { name: 'Blendid', url: 'https://cswxhdjnpnnfidouhcpd.supabase.co/functions/v1/blendid?sage=start', secret: 'password', label: 'Password', who: 'a Blendid Admin' }
+};
+var q = new URLSearchParams(location.search);
+var key = APPS[q.get('app')] ? q.get('app') : 'packing', app = APPS[key];
+document.getElementById('a-' + key).className = 'on';
+document.getElementById('sub').textContent = app.name + ': sign in as ' + app.who + '.';
+document.getElementById('pl').textContent = app.label;
+document.getElementById('p').name = app.secret;
+document.getElementById('p').setAttribute('autocomplete', key === 'packing' ? 'off' : 'current-password');
+var f = document.getElementById('f');
+f.action = app.url;
+var res = document.getElementById('result');
+if (q.get('result') === 'connected') { res.hidden = false; res.className = 'msg ok'; res.textContent = 'Connected. ' + (q.get('msg') || ''); }
+else if (q.get('error')) { res.hidden = false; res.className = 'msg err'; res.textContent = q.get('error'); }
+if (q.has('result') || q.has('error')) history.replaceState(null, '', location.pathname + '?app=' + key);
+f.addEventListener('submit', function () { var b = document.getElementById('go'); b.disabled = true; b.textContent = 'Working…'; });
+</script>
+</body>
+</html>
