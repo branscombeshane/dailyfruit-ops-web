@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-01.5';
+const APP_VERSION = '2026-12-01.6';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -16,11 +16,11 @@ const LINK_TYPE = new URLSearchParams(location.hash.replace(/^#/, '')).get('type
 const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
 const FREQ_LABEL = { once: 'Once off', weekly: 'Weekly', fortnightly: 'Fortnightly' };
 const TABS = [
-  ['home', 'Dashboard'], ['schedule', 'Schedule'], ['orders', 'Orders'], ['customers', 'Customers'],
+  ['home', 'Dashboard'], ['schedule', 'Delivery schedule'], ['orders', 'Orders'], ['customers', 'Customers'],
   ['products', 'Products'], ['vehicles', 'Vehicles'], ['staff', 'Staff', 'admin'],
 ];
 
-const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, focusVehicle: null };
+const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null };
 
 // ------------------------------------------------------------------------------------------------
 // Small helpers
@@ -170,7 +170,7 @@ function goTab(key) {
   renderTab();
 }
 // Open the schedule on a day (optionally scrolled to one vehicle's run).
-function openDay(iso, vehicleKey) { state.date = iso; state.focusVehicle = vehicleKey || null; goTab('schedule'); }
+function openDay(iso, vehicleKey) { state.date = iso; state.schedMode = 'day'; state.selected.clear(); state.focusVehicle = vehicleKey || null; goTab('schedule'); }
 
 function renderTab() {
   const main = document.getElementById('main');
@@ -186,63 +186,187 @@ function renderTab() {
 // ------------------------------------------------------------------------------------------------
 async function viewSchedule(main) {
   if (!state.date) state.date = addDays(isoToday(), 1);
-  const dateIn = h('input', { type: 'date', value: state.date, onchange: (e) => { state.date = e.target.value; renderTab(); } });
-  const go = (n) => { state.date = addDays(state.date, n); renderTab(); };
+  if (state.openTrucks === null) state.openTrucks = new Set();
+  const go = (n) => { state.date = addDays(state.date, state.schedMode === 'week' ? 7 * n : n); state.selected.clear(); renderTab(); };
+  const dateIn = h('input', { type: 'date', value: state.date, onchange: (e) => { state.date = e.target.value; state.selected.clear(); renderTab(); } });
+  const modeBtn = (m, label) => h('button', { class: state.schedMode === m ? 'primary' : '', onclick: () => { state.schedMode = m; renderTab(); } }, label);
+  const dayOnly = h('input', { type: 'checkbox', checked: state.dayOnly, onchange: (e) => { state.dayOnly = e.target.checked; } });
+  const toolbar = h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Delivery schedule'),
+    h('button', { onclick: () => go(-1) }, '‹'), dateIn, h('button', { onclick: () => go(1) }, '›'),
+    h('button', { onclick: () => { state.date = isoToday(); state.selected.clear(); renderTab(); } }, 'Today'),
+    h('span', { class: 'muted' }, niceDate(state.date)), h('span', { class: 'spacer' }),
+    h('span', { class: 'seg' }, modeBtn('day', 'Day'), modeBtn('week', 'Week')));
+  if (state.schedMode === 'week') return viewScheduleWeek(main, toolbar);
+
   const [rows, needs, vehicles] = await Promise.all([
     q(sb.from('schedule_view').select('*').eq('branch_id', state.branchId).eq('delivery_date', state.date)
-      .order('vehicle_number', { nullsFirst: false }).order('route_seq', { nullsFirst: false }).order('company_name').range(0, 4999)),
-    q(sb.from('fruit_needs').select('item_name,quantity').eq('branch_id', state.branchId).eq('delivery_date', state.date).order('item_name')),
-    q(sb.from('vehicles').select('id,number,name').eq('branch_id', state.branchId).eq('active', true).order('number')),
+      .order('route_seq', { nullsFirst: false }).order('company_name').order('location_name').range(0, 4999)),
+    q(sb.from('fruit_needs').select('item_name,quantity').eq('branch_id', state.branchId).eq('delivery_date', state.date).order('quantity', { ascending: false })),
+    q(sb.from('vehicles').select('id,number,name,description').eq('branch_id', state.branchId).eq('active', true).order('number')),
   ]);
   const live = rows.filter((r) => r.status === 'scheduled');
-  const groups = new Map();
+  // Stops: one per customer location per truck; products listed inside (skipped ones struck through).
+  const stops = new Map();
   for (const r of rows) {
-    const key = vehicleKey(r);
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(r);
+    const k = (r.vehicle_id || 0) + '|' + r.location_id;
+    if (!stops.has(k)) stops.set(k, { key: k, loc: r.location_id, veh: r.vehicle_id || 0, company: r.company_name, location: r.location_name,
+      address: r.location_address, seq: null, trays: 0, items: [] });
+    const st = stops.get(k);
+    st.items.push(r);
+    if (r.status === 'scheduled') { st.trays += r.quantity; if (r.route_seq != null && (st.seq == null || r.route_seq < st.seq)) st.seq = r.route_seq; }
   }
-  const table = (list) => deliveryTable(list, vehicles, { seq: true });
-  const toList = () => (main.querySelector('.panel[data-veh]') || main).scrollIntoView({ behavior: 'smooth' });
-  const noVeh = live.filter((r) => !r.vehicle_id);
-  main.replaceChildren(
-    h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Deliveries'), h('button', { onclick: () => go(-1) }, '‹'), dateIn,
-      h('button', { onclick: () => go(1) }, '›'), h('button', { onclick: () => { state.date = isoToday(); renderTab(); } }, 'Today'),
-      h('span', { class: 'muted' }, niceDate(state.date))),
+  const stopList = [...stops.values()].filter((st) => st.items.some((r) => r.status === 'scheduled'));
+  const byTruck = new Map([[0, []]]);
+  for (const v of vehicles) byTruck.set(v.id, []);
+  for (const st of stopList) { if (!byTruck.has(st.veh)) byTruck.set(st.veh, []); byTruck.get(st.veh).push(st); }
+  for (const list of byTruck.values()) list.sort((a, b) => (a.seq ?? 1e9) - (b.seq ?? 1e9) || a.company.localeCompare(b.company) || a.location.localeCompare(b.location));
+  const vehName = new Map(vehicles.map((v) => [v.id, `(${v.number}) ${v.name}`]));
+  for (const r of rows) if (r.vehicle_id && !vehName.has(r.vehicle_id)) vehName.set(r.vehicle_id, `(${r.vehicle_number}) ${r.vehicle_name}`);
+  const truckName = (id) => (id ? vehName.get(id) : NO_TRUCK);
+  // Selected stops survive a reload only if they are still on the page.
+  for (const k of [...state.selected]) if (!stopList.some((st) => st.key === k)) state.selected.delete(k);
+
+  const reload = () => renderTabKeepScroll();
+  const doMove = async (keys, vehicleId) => {
+    const list = stopList.filter((st) => keys.includes(st.key) && st.veh !== (vehicleId || 0));
+    if (!list.length) return;
+    const locs = [...new Set(list.map((st) => st.loc))];
+    const n = await q(sb.rpc('move_stops', { p_date: state.date, p_location_ids: locs, p_vehicle_id: vehicleId || null, p_every_week: !state.dayOnly }));
+    state.selected.clear();
+    toast(`${locs.length} customer${locs.length === 1 ? '' : 's'} moved to ${truckName(vehicleId)}` +
+      (state.dayOnly ? ' for this day only' : ` — every ${weekdayName(state.date)} from now on`) + ` (${n} deliveries)`);
+    if (vehicleId) state.openTrucks.add(vehicleId);
+    reload();
+  };
+  const doOrder = async (vehicleId, list) => {
+    await q(sb.rpc('set_stop_order', { p_date: state.date, p_vehicle_id: vehicleId, p_location_ids: list.map((st) => st.loc), p_every_week: !state.dayOnly }));
+    reload();
+  };
+
+  const stopRow = (st, list, i) => {
+    const sel = state.selected.has(st.key);
+    const box = h('input', { type: 'checkbox', checked: sel, onclick: (e) => e.stopPropagation(), onchange: () => toggle() });
+    const toggle = () => { if (state.selected.has(st.key)) state.selected.delete(st.key); else state.selected.add(st.key); row.classList.toggle('sel'); box.checked = state.selected.has(st.key); renderBar(); };
+    const arrows = st.veh ? h('span', { class: 'arrows' },
+      h('button', { title: 'Earlier stop', disabled: i === 0, onclick: (e) => { e.stopPropagation(); const l = list.slice(); [l[i - 1], l[i]] = [l[i], l[i - 1]]; doOrder(st.veh, l).catch(fail); } }, '▲'),
+      h('button', { title: 'Later stop', disabled: i === list.length - 1, onclick: (e) => { e.stopPropagation(); const l = list.slice(); [l[i + 1], l[i]] = [l[i], l[i + 1]]; doOrder(st.veh, l).catch(fail); } }, '▼')) : null;
+    const row = h('div', { class: 'stop' + (sel ? ' sel' : ''), draggable: 'true', onclick: () => toggle(),
+      ondragstart: (e) => { const keys = state.selected.has(st.key) ? [...state.selected] : [st.key]; e.dataTransfer.setData('text/plain', JSON.stringify(keys)); e.dataTransfer.effectAllowed = 'move'; } },
+    box, h('span', { class: 'seq' }, st.veh ? (i + 1) : ''),
+    h('div', { class: 'who' }, h('div', { class: 'co' }, st.company), h('div', { class: 'muted' }, st.location),
+      h('div', { class: 'prods' }, st.items.map((r) => h('button', { class: 'link prod' + (r.status === 'skipped' ? ' skipped' : ''), title: 'Change quantity, notes or skip',
+        onclick: (e) => { e.stopPropagation(); editDelivery(r, truckName(st.veh)); } }, `${r.product_name} ×${r.quantity}`, r.notes ? ' 📝' : '')))),
+    h('span', { class: 'trays' }, st.trays), arrows);
+    return row;
+  };
+  const card = (vid) => {
+    const list = byTruck.get(vid) || [];
+    const name = truckName(vid);
+    const trays = list.reduce((s2, st) => s2 + st.trays, 0);
+    const desc = vid ? (vehicles.find((v) => v.id === vid) || {}).description : '';
+    const open = vid === 0 || state.openTrucks.has(vid) || state.focusVehicle === name || window.innerWidth > 700;
+    const body = list.length ? h('div', { class: 'stops' }, list.map((st, i) => stopRow(st, list, i)))
+      : h('div', { class: 'empty small' }, vid ? 'No stops' : 'Every customer is on a truck ✓');
+    const el = h('details', { class: 'truck' + (vid ? '' : ' none') + (list.length ? '' : ' empty-truck'), open, 'data-veh': name,
+      ontoggle: () => { if (vid) { if (el.open) state.openTrucks.add(vid); else state.openTrucks.delete(vid); } },
+      ondragover: (e) => { e.preventDefault(); el.classList.add('drop'); }, ondragleave: () => el.classList.remove('drop'),
+      ondrop: (e) => { e.preventDefault(); el.classList.remove('drop'); let keys = []; try { keys = JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return; } doMove(keys, vid).catch(fail); } },
+    h('summary', {}, h('b', {}, name), desc ? h('span', { class: 'muted hide-sm' }, desc) : null, h('span', { class: 'spacer' }),
+      h('span', { class: 'muted' }, `${list.length} stop${list.length === 1 ? '' : 's'} · ${trays} trays`)), body);
+    return el;
+  };
+  // Bottom bar while stops are ticked: pick a truck, Move.
+  const bar = h('div', { class: 'movebar' });
+  const renderBar = () => {
+    const n = state.selected.size;
+    bar.style.display = n ? '' : 'none';
+    if (!n) return;
+    const pick = h('select', {}, h('option', { value: '' }, 'Move to truck…'),
+      vehicles.map((v) => h('option', { value: v.id }, `(${v.number}) ${v.name}`)), h('option', { value: '0' }, NO_TRUCK));
+    bar.replaceChildren(h('b', {}, `${n} selected`), pick,
+      h('button', { class: 'primary', onclick: (e) => { if (pick.value === '') { toast('Choose a truck', true); return; } e.target.disabled = true; doMove([...state.selected], Number(pick.value)).catch((err) => { e.target.disabled = false; fail(err); }); } }, 'Move'),
+      h('span', { class: 'muted' }, state.dayOnly ? 'this day only' : `every ${weekdayName(state.date)}`),
+      h('button', { onclick: () => { state.selected.clear(); renderTabKeepScroll(); } }, 'Clear'));
+  };
+  renderBar();
+
+  const noTruck = (byTruck.get(0) || []);
+  const truckIds = [...byTruck.keys()].filter((k) => k !== 0);
+  truckIds.sort((a, b) => { const va = vehicles.find((v) => v.id === a), vb = vehicles.find((v) => v.id === b); return (va ? va.number : 999) - (vb ? vb.number : 999); });
+  const skipped = rows.filter((r) => r.status === 'skipped');
+  main.replaceChildren(toolbar,
     h('div', { class: 'tiles' },
-      tile('Deliveries', live.length, toList), tile('Trays / units', live.reduce((s, r) => s + r.quantity, 0), toList),
-      tile('Value', money(live.reduce((s, r) => s + Number(r.amount), 0)), toList),
-      tile('Locations', new Set(live.map((r) => r.location_id)).size, () => locationsDialog(live, state.date)),
-      tile('No vehicle', noVeh.length, () => deliveriesDialog(`No vehicle — ${niceDate(state.date)}`, noVeh, vehicles), noVeh.length ? 'warn' : ''),
-      tile('Skipped', rows.length - live.length, () => deliveriesDialog(`Skipped — ${niceDate(state.date)}`, rows.filter((r) => r.status === 'skipped'), vehicles))),
-    h('div', { class: 'cols' },
-      h('div', {}, rows.length ? [...groups].map(([name, list]) => h('div', { class: 'panel', 'data-veh': name },
-        h('div', { class: 'head' }, name, h('span', { class: 'muted' }, `${list.filter((r) => r.status === 'scheduled').length} deliveries`),
-          h('span', { class: 'spacer' }), h('button', { onclick: () => moveRun(name, list, vehicles) }, name === 'No vehicle assigned' ? 'Assign all…' : 'Move run…')), table(list)))
-        : h('div', { class: 'panel' }, h('div', { class: 'empty' }, 'No deliveries on this day.'))),
-      h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Fruit needed'),
+      tile('Deliveries', live.length, () => deliveriesDialog(`Deliveries — ${niceDate(state.date)}`, live, truckName)),
+      tile('Trays / units', live.reduce((s2, r) => s2 + r.quantity, 0), () => deliveriesDialog(`Deliveries — ${niceDate(state.date)}`, live, truckName)),
+      tile('Value', money(live.reduce((s2, r) => s2 + Number(r.amount), 0)), () => deliveriesDialog(`Deliveries — ${niceDate(state.date)}`, live, truckName)),
+      tile('Stops', stopList.length, () => locationsDialog(live, state.date)),
+      tile(NO_TRUCK, noTruck.length, () => main.querySelector('details.truck.none').scrollIntoView({ behavior: 'smooth' }), noTruck.length ? 'warn' : ''),
+      tile('Skipped', skipped.length, () => deliveriesDialog(`Skipped — ${niceDate(state.date)}`, skipped, truckName))),
+    h('div', { class: 'help muted' }, 'Tick customers (or drag them on a computer) and move them to a truck. A move holds for every ',
+      weekdayName(state.date), ' until changed. ', h('label', {}, dayOnly, ' This day only'), ' · ▲▼ sets the stop order. Tap a product to change its quantity, notes or skip it.'),
+    h('div', {},
+      h('div', { class: 'plan' }, h('div', { class: 'unalloc' }, card(0)), h('div', { class: 'trucks' }, truckIds.map(card))),
+      h('details', { class: 'panel fruit' }, h('summary', { class: 'head' }, 'Fruit needed (', needs.length, ' items)'),
         needs.length ? h('table', {}, h('tbody', {}, needs.map((n) => h('tr', {}, h('td', {}, n.item_name), h('td', { class: 'num' }, n.quantity)))))
-          : h('div', { class: 'empty' }, 'Nothing to pack.'))));
+          : h('div', { class: 'empty' }, 'Nothing to pack.'))),
+    bar);
   if (state.focusVehicle) {
     const want = state.focusVehicle; state.focusVehicle = null;
-    const el = [...main.querySelectorAll('.panel[data-veh]')].find((p) => p.dataset.veh === want);
-    if (el) requestAnimationFrame(() => el.scrollIntoView({ block: 'start' }));
+    const el = [...main.querySelectorAll('[data-veh]')].find((p) => p.dataset.veh === want);
+    if (el) { el.open = true; requestAnimationFrame(() => el.scrollIntoView({ block: 'start' })); }
   }
+}
+const weekdayName = (iso) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-ZA', { weekday: 'long', timeZone: 'UTC' });
+function renderTabKeepScroll() { const y = window.scrollY; Promise.resolve(renderTab()).then(() => setTimeout(() => window.scrollTo(0, y), 0)); }
+
+// Week grid: trucks down, Monday to Sunday across, stops · trays in each square.
+async function viewScheduleWeek(main, toolbar) {
+  const d = new Date(state.date + 'T12:00:00Z');
+  const monday = addDays(state.date, -((d.getUTCDay() + 6) % 7));
+  const days = [0, 1, 2, 3, 4, 5, 6].map((i) => addDays(monday, i));
+  const [stops, vehicles] = await Promise.all([
+    q(sb.from('tray_stops').select('delivery_date,vehicle_id,total_qty').eq('branch_id', state.branchId)
+      .gte('delivery_date', days[0]).lte('delivery_date', days[6]).range(0, 9999)),
+    q(sb.from('vehicles').select('id,number,name').eq('branch_id', state.branchId).eq('active', true).order('number')),
+  ]);
+  const cell = new Map();
+  for (const st of stops) {
+    const k = (st.vehicle_id || 0) + '|' + st.delivery_date;
+    const c = cell.get(k) || { n: 0, t: 0 }; c.n++; c.t += st.total_qty; cell.set(k, c);
+  }
+  const rowsOf = [{ id: 0, label: NO_TRUCK }, ...vehicles.map((v) => ({ id: v.id, label: `(${v.number}) ${v.name}` }))];
+  const tot = (day) => stops.filter((s2) => s2.delivery_date === day);
+  main.replaceChildren(toolbar,
+    h('div', { class: 'help muted' }, 'Big number: stops; small number: trays. Tap a square to open that truck on that day.'),
+    h('div', { class: 'panel' }, h('table', { class: 'week' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Truck'), days.map((day) => h('th', { class: 'num' + (day === state.date ? ' today' : '') },
+        new Date(day + 'T12:00:00Z').toLocaleDateString('en-ZA', { weekday: 'short', day: 'numeric', timeZone: 'UTC' }))))),
+      h('tbody', {}, rowsOf.map((v) => h('tr', { class: v.id ? '' : 'warnrow' }, h('td', {}, v.label), days.map((day) => {
+        const c = cell.get(v.id + '|' + day);
+        return h('td', { class: 'num click' + (c && !v.id ? ' warntext' : ''), onclick: () => openDay(day, v.label) },
+          c ? [h('b', {}, c.n), h('div', { class: 'muted small' }, c.t)] : h('span', { class: 'muted' }, '–'));
+      })))),
+      h('tfoot', {}, h('tr', {}, h('th', {}, 'Total'), days.map((day) => { const l = tot(day);
+        return h('th', { class: 'num' }, l.length ? [h('b', {}, l.length), h('div', { class: 'muted small' }, l.reduce((s2, x) => s2 + x.total_qty, 0))] : '–'); }))))));
 }
 // A stat tile; with onClick it opens the records behind the number (Shane's rule: every tile is clickable).
 const tile = (label, value, onClick, cls) => h('div', { class: 'tile' + (onClick ? ' click' : '') + (cls ? ' ' + cls : ''),
   onclick: onClick || null, role: onClick ? 'button' : null, tabindex: onClick ? 0 : null,
   onkeydown: onClick ? (e) => { if (e.key === 'Enter') onClick(); } : null },
 h('div', { class: 'label' }, label), h('div', { class: 'value' }, value));
-const vehicleKey = (r) => (r.vehicle_id ? `(${r.vehicle_number}) ${r.vehicle_name}` : 'No vehicle assigned');
+const NO_TRUCK = 'Not on a truck';
+const vehicleKey = (r) => (r.vehicle_id ? `(${r.vehicle_number}) ${r.vehicle_name}` : NO_TRUCK);
 
 // Deliveries as a table; on a phone the location and notes fold under the customer.
 function deliveryTable(list, vehicles, opt) {
   const o = opt || {};
   return h('table', {}, h('thead', {}, h('tr', {}, o.seq ? h('th', { class: 'num' }, '#') : null, o.date ? h('th', {}, 'Day') : null,
+    o.truck ? h('th', {}, 'Truck') : null,
     h('th', {}, 'Customer'), h('th', { class: 'hide-sm' }, 'Location'), h('th', {}, 'Product'), h('th', { class: 'num' }, 'Qty'),
     h('th', { class: 'num hide-sm' }, 'Amount'), h('th', { class: 'hide-sm' }, 'Notes'))),
   h('tbody', {}, list.map((r) => h('tr', { class: 'click' + (r.status === 'skipped' ? ' skipped' : ''), onclick: () => editDelivery(r, vehicles) },
     o.seq ? h('td', { class: 'num muted' }, r.route_seq ?? '') : null, o.date ? h('td', {}, niceDate(r.delivery_date)) : null,
+    o.truck ? h('td', { class: r.vehicle_id ? '' : 'warntext' }, vehicleKey(r)) : null,
     h('td', {}, r.company_name, h('div', { class: 'muted show-sm' }, r.location_name), r.notes ? h('div', { class: 'muted show-sm' }, '📝 ', r.notes) : null),
     h('td', { class: 'hide-sm' }, r.location_name, h('div', { class: 'muted' }, r.location_address)),
     h('td', {}, r.product_name, r.is_manual ? h('span', { class: 'badge manual', title: 'Changed by hand' }, 'changed') : null),
@@ -250,7 +374,7 @@ function deliveryTable(list, vehicles, opt) {
 }
 // A list of deliveries in a window; tapping one opens it for editing.
 function deliveriesDialog(title, list, vehicles) {
-  const dlg = dialog(title, list.length ? h('div', { class: 'dlist', onclick: () => dlg.close() }, deliveryTable(list, vehicles, { seq: true }))
+  const dlg = dialog(title, list.length ? h('div', { class: 'dlist', onclick: () => dlg.close() }, deliveryTable(list, vehicles, { truck: true }))
     : h('div', { class: 'empty' }, 'None.'), [{ label: 'Close' }]);
   dlg.classList.add('wide');
 }
@@ -307,17 +431,17 @@ async function viewHome(main) {
     }
     return h('div', { class: 'panel' },
       h('div', { class: 'head' }, label, h('span', { class: 'muted' }, niceDate(iso)), h('span', { class: 'spacer' }),
-        h('button', { onclick: () => openDay(iso) }, 'Open schedule ›')),
+        h('button', { onclick: () => openDay(iso) }, 'Open delivery schedule ›')),
       h('div', { class: 'tiles in-panel' },
         tile('Deliveries', live.length, () => openDay(iso)),
         tile('Trays / units', live.reduce((s, r) => s + r.quantity, 0), () => openDay(iso)),
         tile('Value', money(live.reduce((s, r) => s + Number(r.amount), 0)), () => openDay(iso)),
         tile('Locations', new Set(live.map((r) => r.location_id)).size, () => locationsDialog(live, iso)),
-        tile('No vehicle', noVeh.length, () => deliveriesDialog(`No vehicle — ${niceDate(iso)}`, noVeh, vehicles), noVeh.length ? 'warn' : ''),
+        tile(NO_TRUCK, noVeh.length, () => openDay(iso, NO_TRUCK), noVeh.length ? 'warn' : ''),
         tile('Skipped', skipped.length, () => deliveriesDialog(`Skipped — ${niceDate(iso)}`, skipped, vehicles))),
       runs.size ? h('details', { class: 'runs', open: window.innerWidth > 700 },
-        h('summary', {}, `Runs per vehicle (${runs.size})`),
-        h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Vehicle'), h('th', { class: 'num' }, 'Stops'), h('th', { class: 'num' }, 'Trays'))),
+        h('summary', {}, `Trucks (${runs.size})`),
+        h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Truck'), h('th', { class: 'num' }, 'Stops'), h('th', { class: 'num' }, 'Trays'))),
           h('tbody', {}, [...runs].sort((a, b2) => (a[1].none ? -1 : a[1].num) - (b2[1].none ? -1 : b2[1].num)).map(([k, x]) =>
             h('tr', { class: 'click' + (x.none ? ' warnrow' : ''), onclick: () => openDay(iso, k) },
               h('td', {}, k), h('td', { class: 'num' }, x.stops.size), h('td', { class: 'num' }, x.trays))))))
@@ -329,7 +453,7 @@ async function viewHome(main) {
   for (let i = 0; i < 7; i++) week.push(addDays(today, i));
   const weekPanel = h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Next 7 days'),
     h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Day'), h('th', { class: 'num' }, 'Deliveries'), h('th', { class: 'num' }, 'Trays'),
-      h('th', { class: 'num hide-sm' }, 'Value'), h('th', { class: 'num' }, 'No vehicle'))),
+      h('th', { class: 'num hide-sm' }, 'Value'), h('th', { class: 'num' }, NO_TRUCK))),
     h('tbody', {}, week.map((d) => { const t = dayTot(d); return h('tr', { class: 'click', onclick: () => openDay(d) },
       h('td', {}, niceDate(d)), h('td', { class: 'num' }, t.deliveries), h('td', { class: 'num' }, t.trays),
       h('td', { class: 'num hide-sm' }, money(t.value)), h('td', { class: 'num' + (t.no_vehicle ? ' warntext' : '') }, t.no_vehicle || '')); }))));
@@ -391,83 +515,33 @@ async function viewHome(main) {
       h('div', {}, fruitPanel)));
 }
 
-function editDelivery(r, vehicles) {
+// One delivery: quantity, notes, skip. The truck is chosen on the Delivery schedule (tick the customer, Move).
+function editDelivery(r, truckLabel) {
   const qty = h('input', { type: 'number', min: 1, value: r.quantity });
-  const veh = h('select', {}, h('option', { value: '' }, '— none —'),
-    vehicles.map((v) => h('option', { value: v.id, selected: v.id === r.vehicle_id }, `(${v.number}) ${v.name}`)));
-  const seq = h('input', { type: 'number', min: 0, value: r.route_seq ?? '' });
   const notes = h('textarea', { rows: 2 }, r.notes || '');
-  const dayName = WEEKDAYS[(new Date(r.delivery_date + 'T12:00:00Z').getUTCDay() + 6) % 7][1];
-  const scope = h('select', {}, h('option', { value: 'day' }, 'This day only'),
-    h('option', { value: 'weekday' }, `This day and every later ${dayName}`),
-    h('option', { value: 'all' }, 'This day and every later delivery'));
-  const scopeRow = field('Vehicle / stop # change applies to', scope);
-  const showScope = () => { scopeRow.style.display = (veh.value !== String(r.vehicle_id ?? '') || seq.value !== String(r.route_seq ?? '')) ? '' : 'none'; };
-  veh.addEventListener('change', showScope); seq.addEventListener('input', showScope); showScope();
   const skipped = r.status === 'skipped';
   const invoiced = r.invoicing_status === 'invoiced';
+  const truck = typeof truckLabel === 'string' ? truckLabel : vehicleKey(r);
   dialog(`${r.company_name} — ${niceDate(r.delivery_date)}`,
     h('div', { class: 'stack', style: 'display:grid;gap:10px' },
       h('div', {}, h('b', {}, r.product_name), ' for ', r.location_name),
+      h('div', { class: 'muted' }, 'Truck: ', h('b', {}, truck), ' — to change it, tick the customer on the Delivery schedule and Move.'),
       invoiced ? h('div', { class: 'note' }, 'Already invoiced: quantity cannot change.') : null,
-      h('div', { class: 'grid2' }, field('Quantity', qty), field('Stop # on the run', seq)),
-      field('Vehicle', veh), scopeRow, field('Notes', notes),
-      h('div', { class: 'muted' }, 'Quantity, notes and skips apply to this day only and are kept if the order is edited later. ' +
-        'A vehicle move for later days applies to every product this customer gets at this location, and new weeks follow it.')),
+      field('Quantity', qty), field('Notes', notes),
+      h('div', { class: 'muted' }, 'These changes apply to this day only and are kept if the order is edited later.')),
     [
       { label: skipped ? 'Deliver after all' : 'Skip this day', class: 'danger', run: async () => {
         await q(sb.from('deliveries').update({ status: skipped ? 'scheduled' : 'skipped' }).eq('id', r.id));
-        toast(skipped ? 'Delivery restored' : 'Day skipped'); renderTab();
+        toast(skipped ? 'Delivery restored' : 'Day skipped'); renderTabKeepScroll();
       } },
       { label: 'Cancel' },
       { label: 'Save', class: 'primary', run: async () => {
-        const vehicleId = veh.value ? Number(veh.value) : null;
-        const routeSeq = seq.value === '' ? null : Number(seq.value);
-        const upd = { vehicle_id: vehicleId, route_seq: routeSeq, notes: notes.value.trim() || null };
+        const upd = { notes: notes.value.trim() || null };
         if (!invoiced) upd.quantity = Math.max(1, Number(qty.value) || 1);
-        // The other products for this customer on this day go on the same vehicle.
-        const vehicleChanged = scopeRow.style.display !== 'none';
-        if (vehicleChanged) {
-          await q(sb.from('deliveries').update({ vehicle_id: vehicleId, route_seq: routeSeq }).eq('location_id', r.location_id)
-            .eq('delivery_date', r.delivery_date).neq('id', r.id).neq('invoicing_status', 'invoiced'));
-        }
         await q(sb.from('deliveries').update(upd).eq('id', r.id));
-        let moved = 0;
-        if (scope.value !== 'day' && vehicleChanged) moved = await moveLater(r, vehicleId, routeSeq, scope.value === 'weekday');
-        toast(moved ? `Saved: ${moved} later deliveries moved too` : 'Saved'); renderTab();
+        toast('Saved'); renderTabKeepScroll();
       } },
     ]);
-}
-
-// Every later, uninvoiced delivery to the location (optionally only on the same weekday) onto a vehicle.
-async function moveLater(r, vehicleId, routeSeq, sameWeekday) {
-  const later = await q(sb.from('deliveries').select('id,delivery_date').eq('location_id', r.location_id)
-    .gt('delivery_date', r.delivery_date).eq('invoicing_status', 'pending').range(0, 4999));
-  const wd = new Date(r.delivery_date + 'T12:00:00Z').getUTCDay();
-  const ids = later.filter((d) => !sameWeekday || new Date(d.delivery_date + 'T12:00:00Z').getUTCDay() === wd).map((d) => d.id);
-  for (let i = 0; i < ids.length; i += 200) {
-    await q(sb.from('deliveries').update({ vehicle_id: vehicleId, route_seq: routeSeq }).in('id', ids.slice(i, i + 200)));
-  }
-  return ids.length;
-}
-
-// A whole day's run onto another vehicle (driver off, van in for repairs). This day only.
-function moveRun(name, list, vehicles) {
-  const todo = list.filter((r) => r.invoicing_status !== 'invoiced');
-  const veh = h('select', {}, h('option', { value: '' }, '— choose —'),
-    vehicles.filter((v) => vehicleKey({ vehicle_id: v.id, vehicle_number: v.number, vehicle_name: v.name }) !== name)
-      .map((v) => h('option', { value: v.id }, `(${v.number}) ${v.name}`)));
-  dialog(`${name} — ${niceDate(list[0] ? list[0].delivery_date : state.date)}`, h('div', { style: 'display:grid;gap:10px' },
-    h('div', {}, `Move all ${todo.length} deliveries of this run to:`), field('Vehicle', veh),
-    h('div', { class: 'muted' }, 'This day only; the stop numbers stay. To move one customer for good, open that delivery instead.')),
-  [{ label: 'Cancel' }, { label: 'Move', class: 'primary', run: async () => {
-    if (!veh.value) { toast('Choose a vehicle', true); return false; }
-    const ids = todo.map((r) => r.id);
-    for (let i = 0; i < ids.length; i += 200) {
-      await q(sb.from('deliveries').update({ vehicle_id: Number(veh.value) }).in('id', ids.slice(i, i + 200)));
-    }
-    toast(`${ids.length} deliveries moved`); renderTab();
-  } }]);
 }
 
 // ------------------------------------------------------------------------------------------------
