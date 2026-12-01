@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-01.2';
+const APP_VERSION = '2026-12-01.3';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -101,8 +101,8 @@ function showLogin(message) {
       toast('Check your e-mail for a link to set a new password.');
     } catch (err) { fail(err); }
   } }, 'Forgot password?'));
-  mount(h('div', { class: 'login' }, logo(), h('h2', {}, 'Operations'), message ? h('p', { class: 'note' }, message) : null, form,
-    h('p', { class: 'muted', style: 'font-size:12px;margin-top:18px' }, 'Version ' + APP_VERSION)));
+  mount(h('div', { class: 'login' }, logo(), h('h2', {}, 'Trays'), message ? h('p', { class: 'note' }, message) : null, form,
+    h('p', { class: 'muted', style: 'font-size:12px;margin-top:18px;text-align:center' }, 'Version ' + APP_VERSION)));
 }
 
 function showSetPassword() {
