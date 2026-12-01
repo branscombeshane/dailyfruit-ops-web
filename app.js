@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-01.4';
+const APP_VERSION = '2026-12-01.5';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -216,7 +216,8 @@ async function viewSchedule(main) {
       tile('Skipped', rows.length - live.length, () => deliveriesDialog(`Skipped — ${niceDate(state.date)}`, rows.filter((r) => r.status === 'skipped'), vehicles))),
     h('div', { class: 'cols' },
       h('div', {}, rows.length ? [...groups].map(([name, list]) => h('div', { class: 'panel', 'data-veh': name },
-        h('div', { class: 'head' }, name, h('span', { class: 'muted' }, `${list.filter((r) => r.status === 'scheduled').length} deliveries`)), table(list)))
+        h('div', { class: 'head' }, name, h('span', { class: 'muted' }, `${list.filter((r) => r.status === 'scheduled').length} deliveries`),
+          h('span', { class: 'spacer' }), h('button', { onclick: () => moveRun(name, list, vehicles) }, name === 'No vehicle assigned' ? 'Assign all…' : 'Move run…')), table(list)))
         : h('div', { class: 'panel' }, h('div', { class: 'empty' }, 'No deliveries on this day.'))),
       h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Fruit needed'),
         needs.length ? h('table', {}, h('tbody', {}, needs.map((n) => h('tr', {}, h('td', {}, n.item_name), h('td', { class: 'num' }, n.quantity)))))
@@ -396,6 +397,13 @@ function editDelivery(r, vehicles) {
     vehicles.map((v) => h('option', { value: v.id, selected: v.id === r.vehicle_id }, `(${v.number}) ${v.name}`)));
   const seq = h('input', { type: 'number', min: 0, value: r.route_seq ?? '' });
   const notes = h('textarea', { rows: 2 }, r.notes || '');
+  const dayName = WEEKDAYS[(new Date(r.delivery_date + 'T12:00:00Z').getUTCDay() + 6) % 7][1];
+  const scope = h('select', {}, h('option', { value: 'day' }, 'This day only'),
+    h('option', { value: 'weekday' }, `This day and every later ${dayName}`),
+    h('option', { value: 'all' }, 'This day and every later delivery'));
+  const scopeRow = field('Vehicle / stop # change applies to', scope);
+  const showScope = () => { scopeRow.style.display = (veh.value !== String(r.vehicle_id ?? '') || seq.value !== String(r.route_seq ?? '')) ? '' : 'none'; };
+  veh.addEventListener('change', showScope); seq.addEventListener('input', showScope); showScope();
   const skipped = r.status === 'skipped';
   const invoiced = r.invoicing_status === 'invoiced';
   dialog(`${r.company_name} — ${niceDate(r.delivery_date)}`,
@@ -403,8 +411,9 @@ function editDelivery(r, vehicles) {
       h('div', {}, h('b', {}, r.product_name), ' for ', r.location_name),
       invoiced ? h('div', { class: 'note' }, 'Already invoiced: quantity cannot change.') : null,
       h('div', { class: 'grid2' }, field('Quantity', qty), field('Stop # on the run', seq)),
-      field('Vehicle', veh), field('Notes', notes),
-      h('div', { class: 'muted' }, 'Changes here apply to this day only and are kept if the order is edited later.')),
+      field('Vehicle', veh), scopeRow, field('Notes', notes),
+      h('div', { class: 'muted' }, 'Quantity, notes and skips apply to this day only and are kept if the order is edited later. ' +
+        'A vehicle move for later days applies to every product this customer gets at this location, and new weeks follow it.')),
     [
       { label: skipped ? 'Deliver after all' : 'Skip this day', class: 'danger', run: async () => {
         await q(sb.from('deliveries').update({ status: skipped ? 'scheduled' : 'skipped' }).eq('id', r.id));
@@ -412,12 +421,53 @@ function editDelivery(r, vehicles) {
       } },
       { label: 'Cancel' },
       { label: 'Save', class: 'primary', run: async () => {
-        const upd = { vehicle_id: veh.value ? Number(veh.value) : null, route_seq: seq.value === '' ? null : Number(seq.value), notes: notes.value.trim() || null };
+        const vehicleId = veh.value ? Number(veh.value) : null;
+        const routeSeq = seq.value === '' ? null : Number(seq.value);
+        const upd = { vehicle_id: vehicleId, route_seq: routeSeq, notes: notes.value.trim() || null };
         if (!invoiced) upd.quantity = Math.max(1, Number(qty.value) || 1);
+        // The other products for this customer on this day go on the same vehicle.
+        const vehicleChanged = scopeRow.style.display !== 'none';
+        if (vehicleChanged) {
+          await q(sb.from('deliveries').update({ vehicle_id: vehicleId, route_seq: routeSeq }).eq('location_id', r.location_id)
+            .eq('delivery_date', r.delivery_date).neq('id', r.id).neq('invoicing_status', 'invoiced'));
+        }
         await q(sb.from('deliveries').update(upd).eq('id', r.id));
-        toast('Saved'); renderTab();
+        let moved = 0;
+        if (scope.value !== 'day' && vehicleChanged) moved = await moveLater(r, vehicleId, routeSeq, scope.value === 'weekday');
+        toast(moved ? `Saved: ${moved} later deliveries moved too` : 'Saved'); renderTab();
       } },
     ]);
+}
+
+// Every later, uninvoiced delivery to the location (optionally only on the same weekday) onto a vehicle.
+async function moveLater(r, vehicleId, routeSeq, sameWeekday) {
+  const later = await q(sb.from('deliveries').select('id,delivery_date').eq('location_id', r.location_id)
+    .gt('delivery_date', r.delivery_date).eq('invoicing_status', 'pending').range(0, 4999));
+  const wd = new Date(r.delivery_date + 'T12:00:00Z').getUTCDay();
+  const ids = later.filter((d) => !sameWeekday || new Date(d.delivery_date + 'T12:00:00Z').getUTCDay() === wd).map((d) => d.id);
+  for (let i = 0; i < ids.length; i += 200) {
+    await q(sb.from('deliveries').update({ vehicle_id: vehicleId, route_seq: routeSeq }).in('id', ids.slice(i, i + 200)));
+  }
+  return ids.length;
+}
+
+// A whole day's run onto another vehicle (driver off, van in for repairs). This day only.
+function moveRun(name, list, vehicles) {
+  const todo = list.filter((r) => r.invoicing_status !== 'invoiced');
+  const veh = h('select', {}, h('option', { value: '' }, '— choose —'),
+    vehicles.filter((v) => vehicleKey({ vehicle_id: v.id, vehicle_number: v.number, vehicle_name: v.name }) !== name)
+      .map((v) => h('option', { value: v.id }, `(${v.number}) ${v.name}`)));
+  dialog(`${name} — ${niceDate(list[0] ? list[0].delivery_date : state.date)}`, h('div', { style: 'display:grid;gap:10px' },
+    h('div', {}, `Move all ${todo.length} deliveries of this run to:`), field('Vehicle', veh),
+    h('div', { class: 'muted' }, 'This day only; the stop numbers stay. To move one customer for good, open that delivery instead.')),
+  [{ label: 'Cancel' }, { label: 'Move', class: 'primary', run: async () => {
+    if (!veh.value) { toast('Choose a vehicle', true); return false; }
+    const ids = todo.map((r) => r.id);
+    for (let i = 0; i < ids.length; i += 200) {
+      await q(sb.from('deliveries').update({ vehicle_id: Number(veh.value) }).in('id', ids.slice(i, i + 200)));
+    }
+    toast(`${ids.length} deliveries moved`); renderTab();
+  } }]);
 }
 
 // ------------------------------------------------------------------------------------------------
