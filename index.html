@@ -155,14 +155,31 @@
   .stop .arrows { display: flex; flex-direction: column; gap: 2px; }
   .stop .arrows button { padding: 0 6px; font-size: 10px; line-height: 16px; }
   .empty.small { padding: 12px; font-size: 13px; }
-  .movebar { position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px; z-index: 20; background: var(--ink); color: #fff; border-radius: 10px;
-    padding: 10px 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; box-shadow: 0 6px 24px rgba(0,0,0,.3); max-width: 96vw; }
-  .movebar .muted { color: #c9cfcb; }
-  .movebar select { max-width: 220px; }
   .plan { display: grid; grid-template-columns: minmax(300px, 400px) 1fr; gap: 12px; align-items: start; margin-bottom: 12px; }
   .plan .unalloc details.truck { position: sticky; top: 68px; max-height: calc(100vh - 84px); overflow: auto; margin: 0; }
   .muted.small, .small { font-size: 11px; }
   table.week td, table.week th { white-space: nowrap; }
+  .strip { position: sticky; top: 56px; z-index: 4; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 8px 10px 10px; margin-bottom: 10px; box-shadow: 0 2px 8px rgba(0,0,0,.05); }
+  .strip.moving { background: #fff4ec; border-color: var(--brand); }
+  .striphead { display: flex; gap: 6px 10px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; font-size: 13px; }
+  .striphead .spacer { flex: 1; }
+  .striphead .dayonly { display: inline-flex; gap: 5px; align-items: center; }
+  .striphead button { padding: 3px 10px; }
+  .chips { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 6px; }
+  .chip { display: flex; flex-direction: column; align-items: flex-start; gap: 0; padding: 5px 10px; min-width: 104px; text-align: left; line-height: 1.2; }
+  .chip .cn { font-size: 13px; font-weight: 600; white-space: nowrap; }
+  .chip .cc { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .chip.active { border-color: var(--brand); background: var(--brand-soft); box-shadow: inset 0 0 0 1px var(--brand); }
+  .chip.none { border-color: var(--warn); }
+  .chip.none .cn { color: var(--warn); }
+  .chip.empty .cn { color: var(--muted); font-weight: 400; }
+  .chip.all { border-style: dashed; }
+  .strip.moving .chip:not(:disabled):hover { background: var(--brand); color: #fff; border-color: var(--brand); }
+  .strip.moving .chip:not(:disabled):hover .cn, .strip.moving .chip:not(:disabled):hover .cc { color: #fff; }
+  .chip.drop { outline: 3px dashed var(--brand); }
+  .truckview details.truck { margin-bottom: 12px; }
+  details.truck > summary .selall { display: inline-flex; margin-right: 2px; }
+  details.truck > summary .selall input { width: 18px; height: 18px; }
   table.week td.click { cursor: pointer; }
   table.week td.click:hover { background: var(--brand-soft); }
   table.week th.today { color: var(--brand); }
@@ -195,8 +212,9 @@
     .grid2.wide2 { grid-template-columns: 1fr; }
     header .who select { max-width: 170px; }
     .trucks { grid-template-columns: 1fr; }
-    .movebar { left: 8px; right: 8px; transform: none; bottom: 8px; }
-    .movebar select { flex: 1; max-width: none; }
+    .strip { top: 0; margin: 0 -12px 10px; border-radius: 0; border-left: none; border-right: none; }
+    .chips { display: flex; flex-wrap: nowrap; overflow-x: auto; padding-bottom: 4px; -webkit-overflow-scrolling: touch; }
+    .chip { min-width: 96px; flex: none; }
     .panel[data-veh] { scroll-margin-top: 8px; }
     dialog .dbody { padding: 12px; }
   }

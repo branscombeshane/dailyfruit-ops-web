@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-02.1';
+const APP_VERSION = '2026-12-02.2';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -20,7 +20,7 @@ const TABS = [
   ['products', 'Products'], ['vehicles', 'Vehicles'], ['staff', 'Staff', 'admin'],
 ];
 
-const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null };
+const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null };
 
 // ------------------------------------------------------------------------------------------------
 // Small helpers
@@ -190,7 +190,6 @@ async function viewSchedule(main) {
   const go = (n) => { state.date = addDays(state.date, state.schedMode === 'week' ? 7 * n : n); state.selected.clear(); renderTab(); };
   const dateIn = h('input', { type: 'date', value: state.date, onchange: (e) => { state.date = e.target.value; state.selected.clear(); renderTab(); } });
   const modeBtn = (m, label) => h('button', { class: state.schedMode === m ? 'primary' : '', onclick: () => { state.schedMode = m; renderTab(); } }, label);
-  const dayOnly = h('input', { type: 'checkbox', checked: state.dayOnly, onchange: (e) => { state.dayOnly = e.target.checked; } });
   const toolbar = h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Delivery schedule'),
     h('button', { onclick: () => go(-1) }, '‹'), dateIn, h('button', { onclick: () => go(1) }, '›'),
     h('button', { onclick: () => { state.date = isoToday(); state.selected.clear(); renderTab(); } }, 'Today'),
@@ -235,7 +234,6 @@ async function viewSchedule(main) {
     state.selected.clear();
     toast(`${locs.length} customer${locs.length === 1 ? '' : 's'} moved to ${truckName(vehicleId)}` +
       (state.dayOnly ? ' for this day only' : ` — every ${weekdayName(state.date)} from now on`) + ` (${n} deliveries)`);
-    if (vehicleId) state.openTrucks.add(vehicleId);
     reload();
   };
   const doOrder = async (vehicleId, list) => {
@@ -246,7 +244,7 @@ async function viewSchedule(main) {
   const stopRow = (st, list, i) => {
     const sel = state.selected.has(st.key);
     const box = h('input', { type: 'checkbox', checked: sel, onclick: (e) => e.stopPropagation(), onchange: () => toggle() });
-    const toggle = () => { if (state.selected.has(st.key)) state.selected.delete(st.key); else state.selected.add(st.key); row.classList.toggle('sel'); box.checked = state.selected.has(st.key); renderBar(); };
+    const toggle = () => { if (state.selected.has(st.key)) state.selected.delete(st.key); else state.selected.add(st.key); row.classList.toggle('sel'); box.checked = state.selected.has(st.key); renderStrip(); };
     const arrows = st.veh ? h('span', { class: 'arrows' },
       h('button', { title: 'Earlier stop', disabled: i === 0, onclick: (e) => { e.stopPropagation(); const l = list.slice(); [l[i - 1], l[i]] = [l[i], l[i - 1]]; doOrder(st.veh, l).catch(fail); } }, '▲'),
       h('button', { title: 'Later stop', disabled: i === list.length - 1, onclick: (e) => { e.stopPropagation(); const l = list.slice(); [l[i + 1], l[i]] = [l[i], l[i + 1]]; doOrder(st.veh, l).catch(fail); } }, '▼')) : null;
@@ -259,62 +257,90 @@ async function viewSchedule(main) {
     h('span', { class: 'trays' }, st.trays), arrows);
     return row;
   };
-  const card = (vid) => {
+  const card = (vid, alone) => {
     const list = byTruck.get(vid) || [];
     const name = truckName(vid);
     const trays = list.reduce((s2, st) => s2 + st.trays, 0);
     const desc = vid ? (vehicles.find((v) => v.id === vid) || {}).description : '';
-    const open = vid === 0 || state.openTrucks.has(vid) || state.focusVehicle === name || window.innerWidth > 700;
+    const open = alone || vid === 0 || list.length > 0;
     const body = list.length ? h('div', { class: 'stops' }, list.map((st, i) => stopRow(st, list, i)))
       : h('div', { class: 'empty small' }, vid ? 'No stops' : 'Every customer is on a truck ✓');
     const el = h('details', { class: 'truck' + (vid ? '' : ' none') + (list.length ? '' : ' empty-truck'), open, 'data-veh': name,
-      ontoggle: () => { if (vid) { if (el.open) state.openTrucks.add(vid); else state.openTrucks.delete(vid); } },
       ondragover: (e) => { e.preventDefault(); el.classList.add('drop'); }, ondragleave: () => el.classList.remove('drop'),
       ondrop: (e) => { e.preventDefault(); el.classList.remove('drop'); let keys = []; try { keys = JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return; } doMove(keys, vid).catch(fail); } },
     h('summary', {}, h('b', {}, name), desc ? h('span', { class: 'muted hide-sm' }, desc) : null, h('span', { class: 'spacer' }),
       h('span', { class: 'muted' }, `${list.length} stop${list.length === 1 ? '' : 's'} · ${trays} trays`)), body);
     return el;
   };
-  // Bottom bar while stops are ticked: pick a truck, Move.
-  const bar = h('div', { class: 'movebar' });
-  const renderBar = () => {
-    const n = state.selected.size;
-    bar.style.display = n ? '' : 'none';
-    if (!n) return;
-    const pick = h('select', {}, h('option', { value: '' }, 'Move to truck…'),
-      vehicles.map((v) => h('option', { value: v.id }, `(${v.number}) ${v.name}`)), h('option', { value: '0' }, NO_TRUCK));
-    bar.replaceChildren(h('b', {}, `${n} selected`), pick,
-      h('button', { class: 'primary', onclick: (e) => { if (pick.value === '') { toast('Choose a truck', true); return; } e.target.disabled = true; doMove([...state.selected], Number(pick.value)).catch((err) => { e.target.disabled = false; fail(err); }); } }, 'Move'),
-      h('span', { class: 'muted' }, state.dayOnly ? 'this day only' : `every ${weekdayName(state.date)}`),
-      h('button', { onclick: () => { state.selected.clear(); renderTabKeepScroll(); } }, 'Clear'));
-  };
-  renderBar();
-
   const noTruck = (byTruck.get(0) || []);
   const truckIds = [...byTruck.keys()].filter((k) => k !== 0);
   truckIds.sort((a, b) => { const va = vehicles.find((v) => v.id === a), vb = vehicles.find((v) => v.id === b); return (va ? va.number : 999) - (vb ? vb.number : 999); });
   const skipped = rows.filter((r) => r.status === 'skipped');
+  // Which truck's stops are shown below the strip: a truck id, 0 (not on a truck) or 'all'.
+  if (state.focusVehicle) {
+    const want = state.focusVehicle; state.focusVehicle = null;
+    const id = want === NO_TRUCK ? 0 : [...vehName].find(([, n]) => n === want)?.[0];
+    if (id !== undefined) state.openTruck = id;
+  }
+  if (state.openTruck !== 'all' && !(state.openTruck === 0 ? true : byTruck.has(state.openTruck))) state.openTruck = null;
+  if (state.openTruck == null) state.openTruck = noTruck.length ? 0 : (truckIds.find((id) => (byTruck.get(id) || []).length) ?? 0);
+
+  // The truck strip (stays at the top): tap a truck to see its stops, or - with customers ticked - to move them there.
+  const strip = h('div', { class: 'strip' });
+  const listBox = h('div', { class: 'truckview' });
+  const chip = (vid) => {
+    const list = byTruck.get(vid) || [];
+    const trays = list.reduce((s2, st) => s2 + st.trays, 0);
+    const el = h('button', { class: 'chip' + (vid === 0 ? ' none' : '') + (list.length ? '' : ' empty') + (state.openTruck === vid ? ' active' : ''),
+      onclick: () => {
+        if (state.selected.size) { el.disabled = true; doMove([...state.selected], vid).catch((err) => { el.disabled = false; fail(err); }); return; }
+        state.openTruck = vid; renderList(); renderStrip();
+      },
+      ondragover: (e) => { e.preventDefault(); el.classList.add('drop'); }, ondragleave: () => el.classList.remove('drop'),
+      ondrop: (e) => { e.preventDefault(); el.classList.remove('drop'); let keys = []; try { keys = JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return; } doMove(keys, vid).catch(fail); } },
+    h('span', { class: 'cn' }, truckName(vid)), h('span', { class: 'cc' }, list.length ? `${list.length} · ${trays}` : '–'));
+    return el;
+  };
+  const renderStrip = () => {
+    const n = state.selected.size;
+    const dayOnly = h('input', { type: 'checkbox', checked: state.dayOnly, onchange: (e) => { state.dayOnly = e.target.checked; renderStrip(); } });
+    strip.classList.toggle('moving', n > 0);
+    strip.replaceChildren(
+      h('div', { class: 'striphead' },
+        n ? h('b', {}, `Move ${n} selected to:`) : h('span', { class: 'muted' }, window.innerWidth <= 700 ? 'Tap a truck to see its stops' : 'Tap a truck to see its stops. Stops · trays under each name.'),
+        h('span', { class: 'spacer' }),
+        h('label', { class: 'dayonly' }, dayOnly, ` This day only${state.dayOnly || window.innerWidth <= 700 ? '' : ` (otherwise every ${weekdayName(state.date)})`}`),
+        n ? h('button', { onclick: () => { state.selected.clear(); renderList(); renderStrip(); } }, window.innerWidth <= 700 ? '✕' : 'Clear selection') : null),
+      h('div', { class: 'chips' }, chip(0), truckIds.map(chip),
+        n ? null : h('button', { class: 'chip all' + (state.openTruck === 'all' ? ' active' : ''), onclick: () => { state.openTruck = 'all'; renderList(); renderStrip(); } },
+          h('span', { class: 'cn' }, 'All trucks'), h('span', { class: 'cc' }, `${stopList.length} · ${live.reduce((s2, r) => s2 + r.quantity, 0)}`))));
+  };
+  const renderList = () => {
+    if (state.openTruck === 'all') { listBox.replaceChildren(card(0), ...truckIds.map(card)); return; }
+    const vid = state.openTruck;
+    const list = byTruck.get(vid) || [];
+    const allBox = h('input', { type: 'checkbox', checked: list.length > 0 && list.every((st) => state.selected.has(st.key)),
+      onchange: (e) => { list.forEach((st) => { if (e.target.checked) state.selected.add(st.key); else state.selected.delete(st.key); }); renderList(); renderStrip(); } });
+    const c = card(vid, true);
+    if (list.length) c.querySelector('summary').prepend(h('label', { class: 'selall', title: 'Select all', onclick: (e) => e.stopPropagation() }, allBox));
+    listBox.replaceChildren(c);
+  };
+  renderStrip(); renderList();
+
   main.replaceChildren(toolbar,
     h('div', { class: 'tiles' },
       tile('Deliveries', live.length, () => deliveriesDialog(`Deliveries — ${niceDate(state.date)}`, live, truckName)),
       tile('Trays / units', live.reduce((s2, r) => s2 + r.quantity, 0), () => deliveriesDialog(`Deliveries — ${niceDate(state.date)}`, live, truckName)),
       tile('Value', money(live.reduce((s2, r) => s2 + Number(r.amount), 0)), () => deliveriesDialog(`Deliveries — ${niceDate(state.date)}`, live, truckName)),
       tile('Stops', stopList.length, () => locationsDialog(live, state.date)),
-      tile(NO_TRUCK, noTruck.length, () => main.querySelector('details.truck.none').scrollIntoView({ behavior: 'smooth' }), noTruck.length ? 'warn' : ''),
+      tile(NO_TRUCK, noTruck.length, () => { state.openTruck = 0; state.selected.clear(); renderList(); renderStrip(); strip.scrollIntoView({ behavior: 'smooth' }); }, noTruck.length ? 'warn' : ''),
       tile('Skipped', skipped.length, () => deliveriesDialog(`Skipped — ${niceDate(state.date)}`, skipped, truckName))),
-    h('div', { class: 'help muted' }, 'Tick customers (or drag them on a computer) and move them to a truck. A move holds for every ',
-      weekdayName(state.date), ' until changed. ', h('label', {}, dayOnly, ' This day only'), ' · ▲▼ sets the stop order. Tap a product to change its quantity, notes or skip it.'),
-    h('div', {},
-      h('div', { class: 'plan' }, h('div', { class: 'unalloc' }, card(0)), h('div', { class: 'trucks' }, truckIds.map(card))),
-      h('details', { class: 'panel fruit' }, h('summary', { class: 'head' }, 'Fruit needed (', needs.length, ' items)'),
-        needs.length ? h('table', {}, h('tbody', {}, needs.map((n) => h('tr', {}, h('td', {}, n.item_name), h('td', { class: 'num' }, n.quantity)))))
-          : h('div', { class: 'empty' }, 'Nothing to pack.'))),
-    bar);
-  if (state.focusVehicle) {
-    const want = state.focusVehicle; state.focusVehicle = null;
-    const el = [...main.querySelectorAll('[data-veh]')].find((p) => p.dataset.veh === want);
-    if (el) { el.open = true; requestAnimationFrame(() => el.scrollIntoView({ block: 'start' })); }
-  }
+    strip,
+    h('div', { class: 'help muted' }, 'Tick customers (or drag them onto a truck in the strip), then tap the truck. ▲▼ sets the stop order. Tap a product to change its quantity, notes or skip it.'),
+    listBox,
+    h('details', { class: 'panel fruit' }, h('summary', { class: 'head' }, 'Fruit needed (', needs.length, ' items)'),
+      needs.length ? h('table', {}, h('tbody', {}, needs.map((n) => h('tr', {}, h('td', {}, n.item_name), h('td', { class: 'num' }, n.quantity)))))
+        : h('div', { class: 'empty' }, 'Nothing to pack.')));
 }
 const weekdayName = (iso) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-ZA', { weekday: 'long', timeZone: 'UTC' });
 function renderTabKeepScroll() { const y = window.scrollY; Promise.resolve(renderTab()).then(() => setTimeout(() => window.scrollTo(0, y), 0)); }
