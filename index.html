@@ -181,6 +181,11 @@
   .strip.moving .chip:not(:disabled):hover { background: var(--brand); color: #fff; border-color: var(--brand); }
   .strip.moving .chip:not(:disabled):hover .cn, .strip.moving .chip:not(:disabled):hover .cc { color: #fff; }
   .chip.drop { outline: 3px dashed var(--brand); }
+  .chip .mv { margin-top: 3px; font-size: 11px; font-weight: 700; color: var(--brand); }
+  .strip.moving .chip { border-color: var(--brand); background: #fff; }
+  .strip.moving .chip.active { background: var(--brand-soft); }
+  .movehint { font-size: 15px; color: var(--ink); }
+  .strip.moving .chip:not(:disabled):hover .mv { color: #fff; }
   .truckview details.truck { margin-bottom: 12px; }
   details.truck > summary .selall { display: inline-flex; margin-right: 2px; }
   details.truck > summary .selall input { width: 18px; height: 18px; }

@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-02.3';
+const APP_VERSION = '2026-12-02.4';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -244,7 +244,8 @@ async function viewSchedule(main) {
   const stopRow = (st, list, i) => {
     const sel = state.selected.has(st.key);
     const box = h('input', { type: 'checkbox', checked: sel, onclick: (e) => e.stopPropagation(), onchange: () => toggle() });
-    const toggle = () => { if (state.selected.has(st.key)) state.selected.delete(st.key); else state.selected.add(st.key); row.classList.toggle('sel'); box.checked = state.selected.has(st.key); renderStrip(); };
+    const toggle = () => { if (state.selected.has(st.key)) state.selected.delete(st.key); else state.selected.add(st.key); row.classList.toggle('sel'); box.checked = state.selected.has(st.key); renderStrip();
+      if (state.selected.size === 1) { const r = strip.getBoundingClientRect(); if (r.bottom < 0 || r.top > innerHeight) strip.scrollIntoView({ block: 'nearest' }); } };
     const arrows = st.veh ? h('span', { class: 'arrows' },
       h('button', { title: 'Earlier stop', disabled: i === 0, onclick: (e) => { e.stopPropagation(); const l = list.slice(); [l[i - 1], l[i]] = [l[i], l[i - 1]]; doOrder(st.veh, l).catch(fail); } }, '▲'),
       h('button', { title: 'Later stop', disabled: i === list.length - 1, onclick: (e) => { e.stopPropagation(); const l = list.slice(); [l[i + 1], l[i]] = [l[i], l[i + 1]]; doOrder(st.veh, l).catch(fail); } }, '▼')) : null;
@@ -298,7 +299,8 @@ async function viewSchedule(main) {
       },
       ondragover: (e) => { e.preventDefault(); el.classList.add('drop'); }, ondragleave: () => el.classList.remove('drop'),
       ondrop: (e) => { e.preventDefault(); el.classList.remove('drop'); let keys = []; try { keys = JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return; } doMove(keys, vid).catch(fail); } },
-    h('span', { class: 'cn' }, truckName(vid)), h('span', { class: 'cc' }, list.length ? `${list.length} · ${trays}` : '–'));
+    h('span', { class: 'cn' }, truckName(vid)), h('span', { class: 'cc' }, list.length ? `${list.length} · ${trays}` : '–'),
+    state.selected.size ? h('span', { class: 'mv' }, vid === 0 ? 'Take off truck' : 'Move here →') : null);
     return el;
   };
   const renderStrip = () => {
@@ -307,7 +309,7 @@ async function viewSchedule(main) {
     strip.classList.toggle('moving', n > 0);
     strip.replaceChildren(
       h('div', { class: 'striphead' },
-        n ? h('b', {}, `Move ${n} selected to:`) : h('span', { class: 'muted' }, window.innerWidth <= 700 ? 'Tap a truck to see its stops' : 'Tap a truck to see its stops. Stops · trays under each name.'),
+        n ? h('span', { class: 'movehint' }, h('b', {}, `${n} customer${n === 1 ? '' : 's'} ticked.`), ' Tap the truck to move ', n === 1 ? 'it' : 'them', ' to:') : h('span', { class: 'muted' }, window.innerWidth <= 700 ? 'Tap a truck to see its stops' : 'Tap a truck to see its stops. Stops · trays under each name.'),
         h('span', { class: 'spacer' }),
         h('label', { class: 'dayonly' }, dayOnly, ` This day only${state.dayOnly || window.innerWidth <= 700 ? '' : ` (otherwise every ${weekdayName(state.date)})`}`),
         n ? h('button', { onclick: () => { state.selected.clear(); renderList(); renderStrip(); } }, window.innerWidth <= 700 ? '✕' : 'Clear selection') : null),
