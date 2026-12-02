@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-02.8';
+const APP_VERSION = '2026-12-02.9';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -922,6 +922,8 @@ async function viewCustomers(main) {
 
 // One company: its details, then each client with the locations they order for, who each location is invoiced to,
 // and the invoices the company gets each month (company + invoiced client, or a location on its own invoice).
+// One company: its details, then each client (the person invoiced) with the locations they are invoiced for. A client
+// gets ONE invoice with every location as line items, or ONE INVOICE PER LOCATION; all on the client's own statement.
 async function showCompany(id, box, reloadList) {
   box.replaceChildren(h('div', { class: 'panel' }, loading()));
   const [c, contacts, locations] = await Promise.all([
@@ -931,54 +933,44 @@ async function showCompany(id, box, reloadList) {
   ]);
   const refresh = () => showCompany(id, box, reloadList);
   const person = (pid) => { const p = contacts.find((x) => x.id === pid); return p ? `${p.first_name} ${p.last_name || ''}`.trim() : null; };
-  const billTo = (l) => l.invoice_to_contact_id || l.contact_id || null;
   const live = locations.filter((l) => l.active);
-  // Monthly invoices: company + invoiced client (+ the location when it has its own invoice).
-  const invoices = new Map();
-  for (const l of live) {
-    const key = (billTo(l) || 0) + (l.own_invoice ? '-' + l.id : '');
-    if (!invoices.has(key)) invoices.set(key, { to: billTo(l), own: l.own_invoice, locs: [] });
-    invoices.get(key).locs.push(l);
-  }
-  const invTag = (l) => {
-    const to = billTo(l);
-    const tags = [];
-    if (!to) tags.push(h('span', { class: 'badge manual' }, 'no one to invoice'));
-    else if (to !== l.contact_id) tags.push(h('span', { class: 'badge' }, 'invoice → ' + person(to)));
-    if (l.own_invoice) tags.push(h('span', { class: 'badge green' }, 'own invoice'));
-    return tags;
-  };
+  const invoicesOf = (p) => { const n = live.filter((l) => l.contact_id === p.id).length; return n ? (p.invoice_per_location ? n : 1) : 0; };
   const locRow = (l) => h('div', { class: 'locrow' + (l.active ? '' : ' off') },
-    h('div', { class: 'grow' }, h('div', {}, l.name, l.active ? null : h('span', { class: 'badge' }, 'inactive'), ...invTag(l)),
-      h('div', { class: 'muted small' }, [l.address_line1, l.city].filter(Boolean).join(', '))),
+    h('div', { class: 'grow' }, h('div', {}, l.name, l.active ? null : h('span', { class: 'badge' }, 'inactive')),
+      h('div', { class: 'muted small' }, [l.address_line1, l.city].filter(Boolean).join(', ')),
+      l.delivery_contact_id ? h('div', { class: 'muted small' }, 'Delivery contact: ', person(l.delivery_contact_id)) : null),
     h('div', { class: 'btns' }, l.active ? h('button', { onclick: () => newLine({ id: l.id, label: `${c.name} — ${l.name}` }, async () => {}) }, '+ Order') : null,
       h('button', { onclick: () => editLocation(c, l, contacts, refresh) }, 'Edit')));
+  const isClient = (p) => locations.some((l) => l.contact_id === p.id) || !locations.some((l) => l.delivery_contact_id === p.id);
+  const clients = contacts.filter(isClient);
+  const others = contacts.filter((p) => !isClient(p));
   const clientBlock = (p) => {
     const mine = locations.filter((l) => l.contact_id === p.id);
-    const myInvoices = [...invoices.values()].filter((inv) => inv.to === p.id);
-    const billedElsewhere = [...new Set(mine.filter((l) => l.active && billTo(l) && billTo(l) !== p.id).map((l) => person(billTo(l))))];
-    const invLine = myInvoices.length
-      ? h('div', { class: 'invline' }, '🧾 ', h('b', {}, `Gets ${myInvoices.length} invoice${myInvoices.length === 1 ? '' : 's'} a month`), ': ',
-        myInvoices.map((inv) => inv.locs.map((l) => l.name).join(' + ') + (inv.own ? ' (own invoice)' : '')).join('; '))
-      : (billedElsewhere.length ? h('div', { class: 'invline muted' }, '🧾 Invoiced to ', billedElsewhere.join(', ')) : null);
+    const n = mine.filter((l) => l.active).length;
+    const invLine = n ? h('div', { class: 'invline' }, '🧾 ', h('b', {}, p.invoice_per_location && n > 1 ? `${n} invoices a month, one per location` : '1 invoice a month'),
+      p.invoice_per_location || n < 2 ? '' : `, ${n} locations as line items`) : null;
     return h('div', { class: 'client', 'data-client': p.id },
       h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('b', {}, person(p.id)),
         p.is_primary ? h('span', { class: 'badge green' }, 'main contact') : null, p.active ? null : h('span', { class: 'badge' }, 'inactive'),
-        h('div', { class: 'muted small' }, [p.email, p.phone].filter(Boolean).join(' · ') || 'no e-mail or phone'),
-        invLine),
+        h('div', { class: 'muted small' }, [p.email, p.phone].filter(Boolean).join(' · ') || 'no e-mail or phone'), invLine),
       h('div', { class: 'btns' }, h('button', { onclick: () => editLocation(c, { contact_id: p.id }, contacts, refresh) }, '+ Location'),
         h('button', { onclick: () => editContact(c, p, refresh) }, 'Edit'))),
-      mine.length ? mine.map(locRow) : h('div', { class: 'muted small locrow' }, 'No locations.'));
+      mine.length ? mine.map(locRow) : h('div', { class: 'muted small locrow' }, 'No locations yet.'));
   };
   const orphans = locations.filter((l) => !l.contact_id || !contacts.some((p) => p.id === l.contact_id));
+  const totalInv = clients.reduce((s2, p) => s2 + invoicesOf(p), 0) + (orphans.some((l) => l.active) ? 1 : 0);
   const clientsBody = h('div', {},
-    h('div', { class: 'tabbar' }, h('span', { class: 'muted small' }, 'Edit a client or a location with its Edit button. + Location adds a delivery place for that client. Every invoice carries the company details above.'),
+    h('div', { class: 'tabbar' }, h('span', { class: 'muted small' }, 'Each client gets their own invoices and statement, with the company details above. + Location adds a delivery place for that client.'),
       h('span', { style: 'flex:1' }), h('button', { class: 'primary', onclick: () => editContact(c, null, refresh) }, '+ Client')),
-    contacts.length ? contacts.map(clientBlock) : h('div', { class: 'empty' }, 'No clients yet.'),
-    orphans.length ? h('div', { class: 'client' }, h('div', { class: 'clienthead' }, h('b', { class: 'warntext' }, 'Locations without a client'),
-      h('span', { class: 'spacer', style: 'flex:1' }), h('button', { onclick: () => editLocation(c, null, contacts, refresh) }, '+ Location')), orphans.map(locRow)) : null);
+    orphans.length ? h('div', { class: 'client' }, h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('b', { class: 'warntext' }, 'Locations without a client'),
+      h('div', { class: 'muted small' }, 'Every location must belong to a client: open each one and choose its client.'))), orphans.map(locRow)) : null,
+    clients.length ? clients.map(clientBlock) : h('div', { class: 'empty' }, 'No clients yet.'),
+    others.length ? h('details', { class: 'others' }, h('summary', {}, `Other contacts (${others.length}): delivery contacts at locations`),
+      others.map((p) => h('div', { class: 'locrow' }, h('div', { class: 'grow' }, person(p.id), h('div', { class: 'muted small' },
+        [p.email, p.phone].filter(Boolean).join(' · '), ' · at ', locations.filter((l) => l.delivery_contact_id === p.id).map((l) => l.name).join(', '))),
+      h('div', { class: 'btns' }, h('button', { onclick: () => editContact(c, p, refresh) }, 'Edit'))))) : null);
   const tabsPanel = h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Clients & locations',
-    h('span', { class: 'muted' }, `${contacts.length} client${contacts.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'} · ${invoices.size} invoice${invoices.size === 1 ? '' : 's'} a month`)),
+    h('span', { class: 'muted' }, `${clients.length} client${clients.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'} · ${totalInv} invoice${totalInv === 1 ? '' : 's'} a month`)),
   clientsBody);
   box.replaceChildren(h('div', { class: 'detail' },
     h('div', { class: 'panel' }, h('div', { class: 'head' }, c.name, h('span', { class: 'spacer', style: 'flex:1' }),
@@ -1019,13 +1011,15 @@ function editContact(company, p, after) {
   const first = h('input', { value: p.first_name }), last = h('input', { value: p.last_name || '' });
   const email = h('input', { type: 'email', value: p.email || '' }), phone = h('input', { value: p.phone || '' });
   const primary = h('input', { type: 'checkbox', checked: p.is_primary }), active = h('input', { type: 'checkbox', checked: p.active });
+  const split = h('select', {}, h('option', { value: 'one', selected: !p.invoice_per_location }, 'One invoice a month, each location as line items'),
+    h('option', { value: 'per', selected: !!p.invoice_per_location }, 'One invoice per location'));
   dialog(p.id ? 'Edit client' : 'New client', h('div', { style: 'display:grid;gap:10px' },
     h('div', { class: 'grid2' }, field('First name', first), field('Last name', last)), h('div', { class: 'grid2' }, field('E-mail', email), field('Phone', phone)),
-    h('label', { class: 'muted' }, primary, ' main contact of the company'), h('label', { class: 'muted' }, active, ' active')),
+    field('Invoices', split), h('label', { class: 'muted' }, primary, ' main contact of the company'), h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!first.value.trim()) throw new Error('First name is required');
     const row = { first_name: first.value.trim(), last_name: last.value.trim() || null, email: email.value.trim() || null, phone: phone.value.trim() || null,
-      is_primary: primary.checked, active: active.checked };
+      is_primary: primary.checked, active: active.checked, invoice_per_location: split.value === 'per' };
     if (row.is_primary && !p.is_primary) await q(sb.from('contacts').update({ is_primary: false }).eq('company_id', company.id).eq('is_primary', true));
     if (p.id) await q(sb.from('contacts').update(row).eq('id', p.id));
     else await q(sb.from('contacts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
@@ -1034,28 +1028,26 @@ function editContact(company, p, after) {
 }
 
 function editLocation(company, l, contacts, after) {
-  l = l || {};
-  l = { name: '', address_line1: '', active: true, own_invoice: false, ...l };
+  l = { name: '', address_line1: '', active: true, ...(l || {}) };
   const name = h('input', { value: l.name }), a1 = h('input', { value: l.address_line1 }), a2 = h('input', { value: l.address_line2 || '' });
   const city = h('input', { value: l.city || '' }), pc = h('input', { value: l.postcode || '' }), notes = h('textarea', { rows: 2 }, l.delivery_notes || '');
-  const people = contacts.filter((c) => c.active || c.id === l.contact_id || c.id === l.invoice_to_contact_id);
+  const people = contacts.filter((c) => c.active || c.id === l.contact_id || c.id === l.delivery_contact_id);
   const label = (c) => `${c.first_name} ${c.last_name || ''}`.trim();
   const contact = h('select', {}, h('option', { value: '' }, '— choose —'), people.map((c) => h('option', { value: c.id, selected: c.id === l.contact_id }, label(c))));
-  const invTo = h('select', {}, h('option', { value: '' }, 'The client above'), people.map((c) => h('option', { value: c.id, selected: c.id === l.invoice_to_contact_id }, label(c))));
-  const own = h('input', { type: 'checkbox', checked: l.own_invoice });
+  const deliv = h('select', {}, h('option', { value: '' }, '— same as the client / none —'), people.map((c) => h('option', { value: c.id, selected: c.id === l.delivery_contact_id }, label(c))));
   const active = h('input', { type: 'checkbox', checked: l.active });
-  dialog(l.id ? 'Edit location' : 'New location', h('div', { style: 'display:grid;gap:10px' }, field('Name (who / where)', name),
+  dialog(l.id ? 'Edit location' : 'New location', h('div', { style: 'display:grid;gap:10px' }, field('Name (e.g. "Building A")', name),
     field('Address', a1), field('Address line 2', a2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
-    h('div', { class: 'grid2' }, field('Client (orders for this location)', contact), field('Invoice goes to', invTo)),
-    h('label', { class: 'muted' }, own, ' Own invoice for this location (not combined with the other locations invoiced to the same person)'),
+    h('div', { class: 'grid2' }, field('Client (invoiced for this location)', contact), field('Delivery contact (person on site, optional)', deliv)),
     field('Delivery notes', notes), h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim() || !a1.value.trim()) throw new Error('Name and address are required');
-    const clientId = contact.value ? Number(contact.value) : null;
-    const toId = invTo.value ? Number(invTo.value) : null;
+    if (!contact.value) throw new Error('Choose the client this location belongs to');
+    const clientId = Number(contact.value);
+    const dId = deliv.value ? Number(deliv.value) : null;
     const row = { name: name.value.trim(), address_line1: a1.value.trim(), address_line2: a2.value.trim() || null, city: city.value.trim() || null,
       postcode: pc.value.trim() || null, delivery_notes: notes.value.trim() || null, contact_id: clientId,
-      invoice_to_contact_id: toId && toId !== clientId ? toId : null, own_invoice: own.checked, active: active.checked };
+      delivery_contact_id: dId && dId !== clientId ? dId : null, active: active.checked };
     if (l.id) await q(sb.from('locations').update(row).eq('id', l.id));
     else await q(sb.from('locations').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
     toast('Saved'); await after();
