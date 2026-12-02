@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-02.5';
+const APP_VERSION = '2026-12-02.7';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -20,7 +20,7 @@ const TABS = [
   ['products', 'Products'], ['vehicles', 'Vehicles'], ['staff', 'Staff', 'admin'],
 ];
 
-const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null };
+const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, companyTab: 'clients' };
 
 // ------------------------------------------------------------------------------------------------
 // Small helpers
@@ -860,17 +860,31 @@ async function showCompany(id, box, reloadList) {
       h('button', { onclick: () => editLocation(c, l, contacts, refresh) }, 'Edit')));
   const clientBlock = (p) => {
     const mine = locations.filter((l) => l.contact_id === p.id);
-    const forOthers = live.filter((l) => l.invoice_to_contact_id === p.id && l.contact_id !== p.id);
-    return h('div', { class: 'client' },
+    const myInvoices = [...invoices.values()].filter((inv) => inv.to === p.id);
+    const billedElsewhere = [...new Set(mine.filter((l) => l.active && billTo(l) && billTo(l) !== p.id).map((l) => person(billTo(l))))];
+    const invLine = myInvoices.length
+      ? h('div', { class: 'invline' }, '🧾 ', h('b', {}, `Gets ${myInvoices.length} invoice${myInvoices.length === 1 ? '' : 's'} a month`), ': ',
+        myInvoices.map((inv) => inv.locs.map((l) => l.name).join(' + ') + (inv.own ? ' (own invoice)' : '')).join('; '))
+      : (billedElsewhere.length ? h('div', { class: 'invline muted' }, '🧾 Invoiced to ', billedElsewhere.join(', ')) : null);
+    return h('div', { class: 'client', 'data-client': p.id },
       h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('b', {}, person(p.id)),
         p.is_primary ? h('span', { class: 'badge green' }, 'main contact') : null, p.active ? null : h('span', { class: 'badge' }, 'inactive'),
         h('div', { class: 'muted small' }, [p.email, p.phone].filter(Boolean).join(' · ') || 'no e-mail or phone'),
-        forOthers.length ? h('div', { class: 'small' }, `Also invoiced for: ${forOthers.map((l) => l.name).join(', ')}`) : null),
+        invLine),
       h('div', { class: 'btns' }, h('button', { onclick: () => editLocation(c, { contact_id: p.id }, contacts, refresh) }, '+ Location'),
         h('button', { onclick: () => editContact(c, p, refresh) }, 'Edit'))),
       mine.length ? mine.map(locRow) : h('div', { class: 'muted small locrow' }, 'No locations.'));
   };
   const orphans = locations.filter((l) => !l.contact_id || !contacts.some((p) => p.id === l.contact_id));
+  const clientsBody = h('div', {},
+    h('div', { class: 'tabbar' }, h('span', { class: 'muted small' }, 'Edit a client or a location with its Edit button. + Location adds a delivery place for that client. Every invoice carries the company details above.'),
+      h('span', { style: 'flex:1' }), h('button', { class: 'primary', onclick: () => editContact(c, null, refresh) }, '+ Client')),
+    contacts.length ? contacts.map(clientBlock) : h('div', { class: 'empty' }, 'No clients yet.'),
+    orphans.length ? h('div', { class: 'client' }, h('div', { class: 'clienthead' }, h('b', { class: 'warntext' }, 'Locations without a client'),
+      h('span', { class: 'spacer', style: 'flex:1' }), h('button', { onclick: () => editLocation(c, null, contacts, refresh) }, '+ Location')), orphans.map(locRow)) : null);
+  const tabsPanel = h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Clients & locations',
+    h('span', { class: 'muted' }, `${contacts.length} client${contacts.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'} · ${invoices.size} invoice${invoices.size === 1 ? '' : 's'} a month`)),
+  clientsBody);
   box.replaceChildren(h('div', { class: 'detail' },
     h('div', { class: 'panel' }, h('div', { class: 'head' }, c.name, h('span', { class: 'spacer', style: 'flex:1' }),
       h('button', { onclick: () => editCompany(c, async () => { await reloadList(); refresh(); }) }, 'Edit')),
@@ -879,17 +893,7 @@ async function showCompany(id, box, reloadList) {
       h('div', {}, h('span', { class: 'muted' }, 'VAT: '), c.vat_treatment === 'registered' ? `registered (${c.vat_number || 'no number'})` : 'not registered'),
       h('div', {}, h('span', { class: 'muted' }, 'Billing address: '), [c.billing_line1, c.billing_city, c.billing_postcode].filter(Boolean).join(', ') || '—'),
       c.accounting_ref ? h('div', { class: 'muted' }, 'Accounting ID: ' + c.accounting_ref) : null)),
-    h('div', { class: 'panel' }, h('div', { class: 'head' }, `Invoices each month (${invoices.size})`),
-      invoices.size ? h('table', {}, h('tbody', {}, [...invoices.values()].map((inv) => h('tr', {},
-        h('td', {}, inv.to ? h('b', {}, person(inv.to)) : h('span', { class: 'warntext' }, 'No one to invoice'), inv.own ? h('span', { class: 'badge green' }, 'own invoice') : null),
-        h('td', { class: 'muted' }, `${inv.locs.length} location${inv.locs.length === 1 ? '' : 's'}: `, inv.locs.map((l) => l.name).join(', '))))))
-        : h('div', { class: 'empty' }, 'No active locations.'),
-      h('div', { class: 'muted pad' }, 'Every invoice carries the company details above. Locations invoiced to the same client share one invoice, unless a location has its own.')),
-    h('div', { class: 'panel' }, h('div', { class: 'head' }, `Clients and their locations`, h('span', { style: 'flex:1' }),
-      h('button', { onclick: () => editContact(c, null, refresh) }, '+ Client')),
-    contacts.length ? contacts.map(clientBlock) : h('div', { class: 'empty' }, 'No clients yet.'),
-    orphans.length ? h('div', { class: 'client' }, h('div', { class: 'clienthead' }, h('b', { class: 'warntext' }, 'Locations without a client'),
-      h('span', { class: 'spacer', style: 'flex:1' }), h('button', { onclick: () => editLocation(c, null, contacts, refresh) }, '+ Location')), orphans.map(locRow)) : null)));
+    tabsPanel));
 }
 
 function editCompany(c, after) {
