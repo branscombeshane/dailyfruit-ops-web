@@ -60,7 +60,7 @@
   tr:last-child td { border-bottom: none; }
   tbody tr.click { cursor: pointer; }
   tbody tr.click:hover { background: var(--brand-soft); }
-  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
   tr.skipped td { color: var(--skip); text-decoration: line-through; }
   .muted { color: var(--muted); }
   .badge { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px; background: #eef0ee; color: var(--muted); margin-left: 4px; }
@@ -100,6 +100,28 @@
   dialog.wide { width: min(860px, 96vw); }
   .dlist { max-height: 65vh; overflow: auto; margin: -18px; }
   .show-sm { display: none; }
+  .tile .sub { color: var(--muted); font-size: 11px; margin-top: 2px; }
+  .tile .delta { font-size: 12px; font-weight: 600; margin-top: 4px; }
+  .tile .delta.up { color: var(--green); }
+  .tile .delta.down { color: var(--bad); }
+  .tile.good .value { color: var(--green); }
+  .monthname { min-width: 130px; text-align: center; }
+  .pad0 { font-size: 12px; margin: -8px 0 8px; }
+  .grid2.wide2 { gap: 16px; align-items: start; }
+  .chartwrap { position: relative; padding: 8px 12px 10px; }
+  svg.chart { max-width: 100%; height: auto; display: block; }
+  svg.chart .ax { font-size: 11px; fill: var(--muted); }
+  svg.chart .ax.cur { fill: var(--ink); font-weight: 600; }
+  svg.chart .val { font-size: 11px; fill: var(--ink); font-weight: 600; }
+  svg.chart .barg { cursor: pointer; }
+  svg.chart .barg:hover path, svg.chart .barg:hover rect:not([fill=transparent]) { opacity: .85; }
+  .charttip { display: none; position: absolute; top: 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 6px 10px;
+    font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.12); pointer-events: none; min-width: 150px; }
+  .chartkey { display: flex; gap: 6px 14px; align-items: center; font-size: 12px; color: var(--muted); flex-wrap: wrap; }
+  .chartkey .sw { display: inline-block; width: 12px; height: 12px; border-radius: 3px; margin-right: -8px; }
+  .chartkey .sw.solid { background: var(--brand); }
+  .chartkey .sw.hatch { background: repeating-linear-gradient(45deg, var(--brand) 0 2px, var(--brand-soft) 2px 5px); }
+  header .who select { max-width: 220px; }
   .seg { display: inline-flex; }
   .seg button { border-radius: 0; }
   .seg button:first-child { border-radius: 6px 0 0 6px; }
@@ -170,6 +192,8 @@
     table.week td:first-child { white-space: normal; min-width: 80px; }
     .toolbar input[type=search] { min-width: 0 !important; flex: 1 1 100%; }
     .dlist { margin: -12px; }
+    .grid2.wide2 { grid-template-columns: 1fr; }
+    header .who select { max-width: 170px; }
     .trucks { grid-template-columns: 1fr; }
     .movebar { left: 8px; right: 8px; transform: none; bottom: 8px; }
     .movebar select { flex: 1; max-width: none; }

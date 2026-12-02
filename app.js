@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-01.6';
+const APP_VERSION = '2026-12-02.1';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -20,7 +20,7 @@ const TABS = [
   ['products', 'Products'], ['vehicles', 'Vehicles'], ['staff', 'Staff', 'admin'],
 ];
 
-const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null };
+const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null };
 
 // ------------------------------------------------------------------------------------------------
 // Small helpers
@@ -157,8 +157,8 @@ function renderShell() {
     h('button', { class: state.tab === key ? 'active' : '', 'data-tab': key, onclick: () => {
 goTab(key); } }, label)));
   const main = h('main', { id: 'main' });
-  mount(h('div', {}, h('header', {}, h('div', { class: 'brand' }, h('img', { src: 'icons/daily-fruit-logo.png?v=1', alt: 'Daily Fruit' }), 'Trays'), branchSel, nav,
-    h('div', { class: 'who' }, h('span', { class: 'hide-sm' }, state.me.full_name), h('button', { onclick: () => sb.auth.signOut() }, 'Sign out'))), main));
+  mount(h('div', {}, h('header', {}, h('div', { class: 'brand' }, h('img', { src: 'icons/daily-fruit-logo.png?v=1', alt: 'Daily Fruit' }), 'Trays'), nav,
+    h('div', { class: 'who' }, branchSel, h('span', { class: 'hide-sm' }, state.me.full_name), h('button', { onclick: () => sb.auth.signOut() }, 'Sign out'))), main));
   renderTab();
 }
 
@@ -373,8 +373,8 @@ function deliveryTable(list, vehicles, opt) {
     h('td', { class: 'num' }, r.quantity), h('td', { class: 'num hide-sm' }, money(r.amount)), h('td', { class: 'hide-sm' }, r.notes || '')))));
 }
 // A list of deliveries in a window; tapping one opens it for editing.
-function deliveriesDialog(title, list, vehicles) {
-  const dlg = dialog(title, list.length ? h('div', { class: 'dlist', onclick: () => dlg.close() }, deliveryTable(list, vehicles, { truck: true }))
+function deliveriesDialog(title, list, vehicles, opt) {
+  const dlg = dialog(title, list.length ? h('div', { class: 'dlist', onclick: () => dlg.close() }, deliveryTable(list, vehicles, { truck: true, ...(opt || {}) }))
     : h('div', { class: 'empty' }, 'None.'), [{ label: 'Close' }]);
   dlg.classList.add('wide');
 }
@@ -397,122 +397,230 @@ function locationsDialog(live, iso) {
 // ------------------------------------------------------------------------------------------------
 async function viewHome(main) {
   const today = isoToday();
-  const tomorrow = addDays(today, 1);
+  if (!state.dashMonth) state.dashMonth = today.slice(0, 8) + '01';
+  const mStart = state.dashMonth;
+  const monthEndOf = (first) => addDays(addDays(first, 32).slice(0, 8) + '01', -1);
+  const mEnd = monthEndOf(mStart);
+  const prevStart = addDays(mStart, -1).slice(0, 8) + '01';
+  const prevEnd = addDays(mStart, -1);
+  let chartStart = mStart;
+  for (let i = 0; i < 11; i++) chartStart = addDays(chartStart, -1).slice(0, 8) + '01';
   const weekEnd = addDays(today, 6);
-  const monthStart = today.slice(0, 8) + '01';
-  const monthEnd = addDays(addDays(monthStart, 32).slice(0, 8) + '01', -1);
-  const until = monthEnd > addDays(today, 7) ? monthEnd : addDays(today, 7);
   const b = state.branchId;
-  const [totals, rows, needs, vehicles, lines] = await Promise.all([
-    q(sb.from('daily_totals').select('*').eq('branch_id', b).gte('delivery_date', monthStart).lte('delivery_date', until).order('delivery_date')),
-    q(sb.from('schedule_view').select('*').eq('branch_id', b).gte('delivery_date', today).lte('delivery_date', tomorrow)
-      .order('vehicle_number', { nullsFirst: false }).order('route_seq', { nullsFirst: false }).order('company_name').range(0, 4999)),
-    q(sb.from('fruit_needs').select('item_name,quantity').eq('branch_id', b).eq('delivery_date', tomorrow).order('quantity', { ascending: false })),
-    q(sb.from('vehicles').select('id,number,name').eq('branch_id', b).eq('active', true).order('number')),
-    q(sb.from('order_lines_view').select('*').eq('branch_id', b)
-      .or(`and(start_date.gte.${today},start_date.lte.${weekEnd}),and(end_date.gte.${today},end_date.lte.${weekEnd})`)
-      .order('start_date').range(0, 1999)),
+  const monthLabel = (first) => new Date(first + 'T12:00:00Z').toLocaleDateString('en-ZA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+  const shortMonth = (first) => new Date(first + 'T12:00:00Z').toLocaleDateString('en-ZA', { month: 'short', timeZone: 'UTC' });
+  const [totals, custs, prods, changes, lines] = await Promise.all([
+    qAll(() => sb.from('daily_totals').select('*').eq('branch_id', b).gte('delivery_date', chartStart).lte('delivery_date', mEnd).order('delivery_date')),
+    q(sb.rpc('sales_by_customer', { p_branch: b, p_from: mStart, p_to: mEnd })),
+    q(sb.rpc('sales_by_product', { p_branch: b, p_from: mStart, p_to: mEnd })),
+    q(sb.rpc('customer_changes', { p_branch: b, p_from: mStart, p_to: mEnd })),
+    qAll(() => sb.from('order_lines_view').select('*').eq('branch_id', b).eq('is_current', true).order('start_date')),
   ]);
-  const tot = new Map(totals.map((t) => [t.delivery_date, t]));
-  const blank = { deliveries: 0, trays: 0, value: 0, skipped: 0, no_vehicle: 0, locations: 0, vehicles: 0 };
-  const dayTot = (d) => tot.get(d) || blank;
+  const sum = (list, k) => list.reduce((s2, t) => s2 + Number(t[k] || 0), 0);
+  const inRange = (from, to) => totals.filter((t) => t.delivery_date >= from && t.delivery_date <= to);
+  const month = inRange(mStart, mEnd);
+  const cut = today < mStart ? addDays(mStart, -1) : (today > mEnd ? mEnd : today);
+  const soFar = month.filter((t) => t.delivery_date <= cut);
+  const ahead = month.filter((t) => t.delivery_date > cut);
+  const prev = inRange(prevStart, prevEnd);
+  // Same days of last month as "so far" this month (for a fair comparison).
+  const dayNo = Number(cut.slice(8, 10)) || 0;
+  const prevSameEnd = cut < mStart ? addDays(prevStart, -1) : (dayNo >= Number(prevEnd.slice(8, 10)) ? prevEnd : prevStart.slice(0, 8) + String(dayNo).padStart(2, '0'));
+  const prevSame = inRange(prevStart, prevSameEnd);
+  const pct = (a2, b2) => (b2 > 0 ? Math.round((a2 - b2) / b2 * 100) : null);
+  const delta = (p) => (p == null ? null : h('div', { class: 'delta ' + (p >= 0 ? 'up' : 'down') }, (p >= 0 ? '▲ ' : '▼ ') + Math.abs(p) + '%'));
+  const ftile = (label, value, sub, onClick, cls) => { const t = tile(label, value, onClick, cls); if (sub) t.append(...[].concat(sub).filter(Boolean)); return t; };
+  const isCurrent = mStart === today.slice(0, 8) + '01';
 
-  // Today / tomorrow: tiles + the runs per vehicle.
-  const dayCard = (iso, label) => {
-    const all = rows.filter((r) => r.delivery_date === iso);
-    const live = all.filter((r) => r.status === 'scheduled');
-    const noVeh = live.filter((r) => !r.vehicle_id);
-    const skipped = all.filter((r) => r.status === 'skipped');
-    const runs = new Map();
-    for (const r of live) {
-      const k = vehicleKey(r);
-      if (!runs.has(k)) runs.set(k, { stops: new Set(), trays: 0, n: 0, none: !r.vehicle_id, num: Number(r.vehicle_number) || 0 });
-      const x = runs.get(k); x.stops.add(r.location_id); x.trays += r.quantity; x.n++;
-    }
-    return h('div', { class: 'panel' },
-      h('div', { class: 'head' }, label, h('span', { class: 'muted' }, niceDate(iso)), h('span', { class: 'spacer' }),
-        h('button', { onclick: () => openDay(iso) }, 'Open delivery schedule ›')),
-      h('div', { class: 'tiles in-panel' },
-        tile('Deliveries', live.length, () => openDay(iso)),
-        tile('Trays / units', live.reduce((s, r) => s + r.quantity, 0), () => openDay(iso)),
-        tile('Value', money(live.reduce((s, r) => s + Number(r.amount), 0)), () => openDay(iso)),
-        tile('Locations', new Set(live.map((r) => r.location_id)).size, () => locationsDialog(live, iso)),
-        tile(NO_TRUCK, noVeh.length, () => openDay(iso, NO_TRUCK), noVeh.length ? 'warn' : ''),
-        tile('Skipped', skipped.length, () => deliveriesDialog(`Skipped — ${niceDate(iso)}`, skipped, vehicles))),
-      runs.size ? h('details', { class: 'runs', open: window.innerWidth > 700 },
-        h('summary', {}, `Trucks (${runs.size})`),
-        h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Truck'), h('th', { class: 'num' }, 'Stops'), h('th', { class: 'num' }, 'Trays'))),
-          h('tbody', {}, [...runs].sort((a, b2) => (a[1].none ? -1 : a[1].num) - (b2[1].none ? -1 : b2[1].num)).map(([k, x]) =>
-            h('tr', { class: 'click' + (x.none ? ' warnrow' : ''), onclick: () => openDay(iso, k) },
-              h('td', {}, k), h('td', { class: 'num' }, x.stops.size), h('td', { class: 'num' }, x.trays))))))
-        : h('div', { class: 'empty' }, 'No deliveries.'));
-  };
-
-  // Next 7 days.
-  const week = [];
-  for (let i = 0; i < 7; i++) week.push(addDays(today, i));
-  const weekPanel = h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Next 7 days'),
-    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Day'), h('th', { class: 'num' }, 'Deliveries'), h('th', { class: 'num' }, 'Trays'),
-      h('th', { class: 'num hide-sm' }, 'Value'), h('th', { class: 'num' }, NO_TRUCK))),
-    h('tbody', {}, week.map((d) => { const t = dayTot(d); return h('tr', { class: 'click', onclick: () => openDay(d) },
-      h('td', {}, niceDate(d)), h('td', { class: 'num' }, t.deliveries), h('td', { class: 'num' }, t.trays),
-      h('td', { class: 'num hide-sm' }, money(t.value)), h('td', { class: 'num' + (t.no_vehicle ? ' warntext' : '') }, t.no_vehicle || '')); }))));
-
-  // This month.
-  const monthDays = totals.filter((t) => t.delivery_date >= monthStart && t.delivery_date <= monthEnd);
-  const sum = (list, k) => list.reduce((s, t) => s + Number(t[k]), 0);
-  const done = monthDays.filter((t) => t.delivery_date < today);
-  const ahead = monthDays.filter((t) => t.delivery_date >= today);
-  const monthName = new Date(monthStart + 'T12:00:00Z').toLocaleDateString('en-ZA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
-  const monthDialog = (title, list) => {
+  const dayTable = (title, list) => {
     const dlg = dialog(title, list.length ? h('div', { class: 'dlist' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Day'),
-      h('th', { class: 'num' }, 'Deliveries'), h('th', { class: 'num' }, 'Trays'), h('th', { class: 'num' }, 'Value'))),
+      h('th', { class: 'num' }, 'Deliveries'), h('th', { class: 'num' }, 'Trays'), h('th', { class: 'num' }, 'Value'), h('th', { class: 'num hide-sm' }, 'Skipped'))),
     h('tbody', {}, list.map((t) => h('tr', { class: 'click', onclick: () => { dlg.close(); openDay(t.delivery_date); } },
-      h('td', {}, niceDate(t.delivery_date)), h('td', { class: 'num' }, t.deliveries), h('td', { class: 'num' }, t.trays), h('td', { class: 'num' }, money(t.value))))),
+      h('td', {}, niceDate(t.delivery_date)), h('td', { class: 'num' }, t.deliveries), h('td', { class: 'num' }, t.trays), h('td', { class: 'num' }, money(t.value)),
+      h('td', { class: 'num hide-sm' }, t.skipped ? `${t.skipped} (${money(t.skipped_value)})` : '')))),
     h('tfoot', {}, h('tr', {}, h('th', {}, 'Total'), h('th', { class: 'num' }, sum(list, 'deliveries')), h('th', { class: 'num' }, sum(list, 'trays')),
-      h('th', { class: 'num' }, money(sum(list, 'value'))))))) : h('div', { class: 'empty' }, 'No deliveries.'), [{ label: 'Close' }]);
+      h('th', { class: 'num' }, money(sum(list, 'value'))), h('th', { class: 'num hide-sm' }, money(sum(list, 'skipped_value'))))))) : h('div', { class: 'empty' }, 'No deliveries.'), [{ label: 'Close' }]);
     dlg.classList.add('wide');
   };
-  const monthPanel = h('div', { class: 'panel' }, h('div', { class: 'head' }, monthName),
-    h('div', { class: 'tiles in-panel' },
-      tile('Delivered so far', money(sum(done, 'value')), () => monthDialog(`${monthName}: delivered so far`, done)),
-      tile('Still to deliver', money(sum(ahead, 'value')), () => monthDialog(`${monthName}: still to deliver`, ahead)),
-      tile('Month total', money(sum(monthDays, 'value')), () => monthDialog(`${monthName}: every day`, monthDays)),
-      tile('Trays this month', sum(monthDays, 'trays'), () => monthDialog(`${monthName}: every day`, monthDays))),
-    h('div', { class: 'muted pad' }, 'Scheduled deliveries (skipped days left out), at the price on each delivery.'));
+  const companyDialog = async (c) => {
+    const rows = await qAll(() => sb.from('schedule_view').select('*').eq('branch_id', b).eq('company_id', c.company_id)
+      .gte('delivery_date', mStart).lte('delivery_date', mEnd).order('delivery_date').order('location_name'));
+    deliveriesDialog(`${c.company_name} — ${monthLabel(mStart)} (${money(c.value)})`, rows, null, { date: true });
+  };
+  const productDialog = async (p) => {
+    const rows = await qAll(() => sb.from('schedule_view').select('company_id,company_name,quantity,amount,status').eq('branch_id', b).eq('product_id', p.product_id)
+      .eq('status', 'scheduled').gte('delivery_date', mStart).lte('delivery_date', mEnd));
+    const by = new Map();
+    for (const r of rows) { const x = by.get(r.company_id) || { company_id: r.company_id, company_name: r.company_name, deliveries: 0, trays: 0, value: 0 }; x.deliveries++; x.trays += r.quantity; x.value += Number(r.amount); by.set(r.company_id, x); }
+    const list = [...by.values()].sort((x, y) => y.value - x.value);
+    const dlg = dialog(`${p.product_name} — ${monthLabel(mStart)}`, h('div', { class: 'dlist' }, salesTable(list, 'Customer', (x) => { dlg.close(); companyDialog(x); })), [{ label: 'Close' }]);
+    dlg.classList.add('wide');
+  };
+  const salesTable = (list, what, onRow, nameKey) => h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, what), h('th', { class: 'num hide-sm' }, 'Deliveries'),
+    h('th', { class: 'num' }, 'Trays'), h('th', { class: 'num' }, 'Value'))),
+  h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => onRow(x) }, h('td', {}, x[nameKey || 'company_name']),
+    h('td', { class: 'num hide-sm' }, x.deliveries), h('td', { class: 'num' }, x.trays), h('td', { class: 'num' }, money(x.value))))));
+  const allDialog = (title, list, what, onRow, nameKey) => {
+    const dlg = dialog(title, h('div', { class: 'dlist' }, salesTable(list, what, (x) => { dlg.close(); onRow(x); }, nameKey)), [{ label: 'Close' }]);
+    dlg.classList.add('wide');
+  };
 
-  // Orders starting / ending in the next 7 days.
-  const starting = lines.filter((l) => l.start_date >= today && l.start_date <= weekEnd && l.frequency !== 'once');
-  const onceOff = lines.filter((l) => l.start_date >= today && l.start_date <= weekEnd && l.frequency === 'once');
-  const ending = lines.filter((l) => l.end_date && l.end_date >= today && l.end_date <= weekEnd && l.frequency !== 'once');
+  // ---- Sales tiles
+  const monthTotal = sum(month, 'value');
+  const deliveriesN = sum(month, 'deliveries');
+  const salesTiles = h('div', { class: 'tiles' },
+    ftile(isCurrent ? 'Sales so far' : 'Sales', money(sum(soFar, 'value')),
+      [delta(pct(sum(soFar, 'value'), sum(prevSame, 'value'))), h('div', { class: 'sub' }, isCurrent ? `to ${niceDate(cut)} · vs same days last month` : 'vs last month')],
+      () => dayTable(`${monthLabel(mStart)}: delivered so far`, soFar)),
+    ftile('Still scheduled', money(sum(ahead, 'value')), h('div', { class: 'sub' }, `${sum(ahead, 'deliveries')} deliveries to come`),
+      () => dayTable(`${monthLabel(mStart)}: still scheduled`, ahead)),
+    ftile('Month total', money(monthTotal), [delta(pct(monthTotal, sum(prev, 'value'))), h('div', { class: 'sub' }, 'vs ' + monthLabel(prevStart))],
+      () => dayTable(`${monthLabel(mStart)}: every day`, month)),
+    ftile(monthLabel(prevStart), money(sum(prev, 'value')), h('div', { class: 'sub' }, `${sum(prev, 'deliveries')} deliveries`),
+      () => dayTable(`${monthLabel(prevStart)}: every day`, prev)),
+    ftile('Average per delivery', money(deliveriesN ? monthTotal / deliveriesN : 0), h('div', { class: 'sub' }, `${deliveriesN} deliveries · ${sum(month, 'trays')} trays`),
+      () => allDialog(`${monthLabel(mStart)}: sales per product`, prods, 'Product', productDialog, 'product_name')),
+    ftile('Lost to skips', money(sum(month, 'skipped_value')), h('div', { class: 'sub' }, `${sum(month, 'skipped')} skipped deliveries`),
+      async () => {
+        const rows = await qAll(() => sb.from('schedule_view').select('*').eq('branch_id', b).eq('status', 'skipped').gte('delivery_date', mStart).lte('delivery_date', mEnd).order('delivery_date'));
+        deliveriesDialog(`Skipped — ${monthLabel(mStart)}`, rows, null, { date: true });
+      }, sum(month, 'skipped_value') ? 'warn' : ''));
+
+  // ---- 12-month chart (single series; the current month split into delivered / still scheduled)
+  const months = [];
+  for (let m = chartStart; m <= mStart; m = addDays(monthEndOf(m), 1)) {
+    const l = inRange(m, monthEndOf(m));
+    const done = l.filter((t) => t.delivery_date <= today);
+    months.push({ first: m, total: sum(l, 'value'), done: sum(done, 'value'), list: l });
+  }
+  const chart = salesChart(months, today, (m) => dayTable(`${monthLabel(m.first)}: every day`, m.list), shortMonth, Math.max(300, Math.min(1360, main.clientWidth || 760) - 26));
+
+  // ---- Customers & orders
+  const regular = lines.filter((l) => l.frequency !== 'once');
+  const activeCos = new Map();
+  for (const l of regular) {
+    if (l.start_date > today) continue;
+    const x = activeCos.get(l.company_id) || { company_id: l.company_id, company_name: l.company_name, lines: 0, locations: new Set() };
+    x.lines++; x.locations.add(l.location_id); activeCos.set(l.company_id, x);
+  }
+  const starting = regular.filter((l) => l.start_date >= today && l.start_date <= weekEnd);
+  const ending = regular.filter((l) => l.end_date && l.end_date >= today && l.end_date <= weekEnd);
+  const onceMonth = lines.filter((l) => l.frequency === 'once' && l.start_date >= mStart && l.start_date <= mEnd);
+  const newCos = changes.filter((c) => c.kind === 'new');
+  const stopCos = changes.filter((c) => c.kind === 'stopping');
   const linesDialog = (title, list, dateKey) => {
     const dlg = dialog(title, list.length ? h('div', { class: 'dlist' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, dateKey === 'end_date' ? 'Last day' : 'From'),
       h('th', {}, 'Customer'), h('th', {}, 'Product'), h('th', { class: 'num' }, 'Qty'), h('th', { class: 'hide-sm' }, 'How often'))),
-    h('tbody', {}, [...list].sort((a, b2) => String(a[dateKey]).localeCompare(String(b2[dateKey]))).map((r) => h('tr', { class: 'click',
+    h('tbody', {}, [...list].sort((x, y) => String(x[dateKey]).localeCompare(String(y[dateKey]))).map((r) => h('tr', { class: 'click',
       onclick: () => { dlg.close(); editLine(r, async () => renderTab()); } },
     h('td', {}, niceDate(r[dateKey])), h('td', {}, r.company_name, h('div', { class: 'muted' }, r.location_name)), h('td', {}, r.product_name),
     h('td', { class: 'num' }, r.quantity), h('td', { class: 'hide-sm' }, FREQ_LABEL[r.frequency], r.frequency !== 'once' ? h('div', { class: 'muted' }, daysLabel(r.weekdays)) : null))))))
       : h('div', { class: 'empty' }, 'None.'), [{ label: 'Close' }]);
     dlg.classList.add('wide');
   };
-  const ordersPanel = h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Orders, next 7 days'),
-    h('div', { class: 'tiles in-panel' },
-      tile('Regular orders starting', starting.length, () => linesDialog('Regular orders starting in the next 7 days', starting, 'start_date')),
-      tile('Regular orders ending', ending.length, () => linesDialog('Regular orders ending in the next 7 days', ending, 'end_date'), ending.length ? 'warn' : ''),
-      tile('Once-off orders', onceOff.length, () => linesDialog('Once-off orders in the next 7 days', onceOff, 'start_date'))));
+  const changesDialog = (title, list) => {
+    const dlg = dialog(title, list.length ? h('div', { class: 'dlist' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Customer'),
+      h('th', {}, 'First delivery'), h('th', {}, 'Last delivery'), h('th', { class: 'num' }, 'This month'))),
+    h('tbody', {}, list.map((c) => h('tr', { class: 'click', onclick: () => { dlg.close(); companyDialog(c); } }, h('td', {}, c.company_name),
+      h('td', {}, niceDate(c.first_date)), h('td', {}, niceDate(c.last_date)), h('td', { class: 'num' }, money(c.value))))))) : h('div', { class: 'empty' }, 'None.'), [{ label: 'Close' }]);
+    dlg.classList.add('wide');
+  };
+  const activeList = [...activeCos.values()].sort((x, y) => x.company_name.localeCompare(y.company_name));
+  const orderTiles = h('div', { class: 'tiles' },
+    ftile('Active customers', activeList.length, h('div', { class: 'sub' }, `${new Set(activeList.flatMap((x) => [...x.locations])).size} delivery locations`), () => {
+      const dlg = dialog('Active customers (regular orders running today)', h('div', { class: 'dlist' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Customer'),
+        h('th', { class: 'num' }, 'Locations'), h('th', { class: 'num' }, 'Order lines'))), h('tbody', {}, activeList.map((x) => h('tr', { class: 'click',
+        onclick: () => { dlg.close(); companyDialog(x); } }, h('td', {}, x.company_name), h('td', { class: 'num' }, x.locations.size), h('td', { class: 'num' }, x.lines)))))), [{ label: 'Close' }]);
+      dlg.classList.add('wide');
+    }),
+    ftile('Regular order lines', regular.filter((l) => l.start_date <= today).length, h('div', { class: 'sub' }, 'weekly and fortnightly'), () => goTab('orders')),
+    ftile('New customers', newCos.length, h('div', { class: 'sub' }, 'first delivery this month'), () => changesDialog(`New customers — ${monthLabel(mStart)}`, newCos), newCos.length ? 'good' : ''),
+    ftile('Customers stopping', stopCos.length, h('div', { class: 'sub' }, 'last delivery this month'), () => changesDialog(`Customers stopping — ${monthLabel(mStart)}`, stopCos), stopCos.length ? 'warn' : ''),
+    ftile('Orders starting', starting.length, h('div', { class: 'sub' }, 'regular, next 7 days'), () => linesDialog('Regular orders starting in the next 7 days', starting, 'start_date')),
+    ftile('Orders ending', ending.length, h('div', { class: 'sub' }, 'regular, next 7 days'), () => linesDialog('Regular orders ending in the next 7 days', ending, 'end_date'), ending.length ? 'warn' : ''),
+    ftile('Once-off orders', onceMonth.length, h('div', { class: 'sub' }, 'this month'), () => linesDialog(`Once-off orders — ${monthLabel(mStart)}`, onceMonth, 'start_date')));
 
-  // Fruit needed tomorrow (biggest first).
-  const fruitPanel = h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Fruit needed tomorrow', h('span', { class: 'spacer' }),
-    h('button', { onclick: () => openDay(tomorrow) }, 'Open ›')),
-  needs.length ? h('table', {}, h('tbody', {}, needs.map((n) => h('tr', { class: 'click', onclick: () => openDay(tomorrow) },
-    h('td', {}, n.item_name), h('td', { class: 'num' }, n.quantity))))) : h('div', { class: 'empty' }, 'Nothing to pack.'));
+  const topPanel = (title, list, what, onRow, nameKey, allTitle) => h('div', { class: 'panel' },
+    h('div', { class: 'head' }, title, h('span', { class: 'spacer' }), list.length > 10 ? h('button', { onclick: () => allDialog(allTitle, list, what, onRow, nameKey) }, `All ${list.length} ›`) : null),
+    list.length ? salesTable(list.slice(0, 10), what, onRow, nameKey) : h('div', { class: 'empty' }, 'No sales.'));
 
+  const goMonth = (n) => { let m = mStart; if (n < 0) m = prevStart; else m = addDays(mEnd, 1); state.dashMonth = m; renderTab(); };
   main.replaceChildren(
-    h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Dashboard'), h('span', { class: 'muted' }, niceDate(today)), h('span', { class: 'spacer' }),
-      h('button', { onclick: () => renderTab() }, '↻ Refresh')),
-    h('div', { class: 'cols' },
-      h('div', {}, dayCard(today, 'Today'), dayCard(tomorrow, 'Tomorrow'), weekPanel, monthPanel, ordersPanel),
-      h('div', {}, fruitPanel)));
+    h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Dashboard'), h('button', { onclick: () => goMonth(-1) }, '‹'),
+      h('b', { class: 'monthname' }, monthLabel(mStart)), h('button', { onclick: () => goMonth(1) }, '›'),
+      isCurrent ? null : h('button', { onclick: () => { state.dashMonth = null; renderTab(); } }, 'This month'),
+      h('span', { class: 'spacer' }), h('button', { onclick: () => renderTab() }, '↻ Refresh')),
+    h('h2', {}, 'Sales'), salesTiles,
+    h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Sales per month', h('span', { class: 'muted' }, 'last 12 months · tap a month for its days')), chart),
+    h('div', { class: 'muted pad0' }, 'Scheduled deliveries at the price on each delivery (excl. skipped). Months before December 2026 come from Creator and are valued at today\'s prices; Books holds the invoiced figures.'),
+    h('h2', {}, 'Customers and orders'), orderTiles,
+    h('div', { class: 'grid2 wide2' },
+      topPanel(`Top customers — ${monthLabel(mStart)}`, custs, 'Customer', companyDialog, 'company_name', `All customers — ${monthLabel(mStart)}`),
+      topPanel(`Top products — ${monthLabel(mStart)}`, prods, 'Product', productDialog, 'product_name', `All products — ${monthLabel(mStart)}`)));
+}
+
+// All rows of a query, 1,000 at a time (the API returns at most 1,000 per request).
+async function qAll(make) {
+  const out = [];
+  for (let from = 0; ; from += 1000) {
+    const page = await q(make().range(from, from + 999));
+    out.push(...page);
+    if (page.length < 1000) return out;
+  }
+}
+
+// Monthly sales bars (SVG). One series; the current month shows delivered (solid) and still scheduled (hatched).
+function salesChart(months, today, onPick, shortMonth, width) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const s = (tag, attrs, ...kids) => { const el = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs || {})) el.setAttribute(k, v); kids.forEach((k) => k && el.append(k)); return el; };
+  const W = width || 760, H = W < 500 ? 200 : 240, L = 46, R = 8, T = 20, B = 26;
+  const max = Math.max(1, ...months.map((m) => m.total));
+  const step = Math.pow(10, Math.floor(Math.log10(max)));
+  const top = Math.ceil(max / step) * step;
+  const y = (v) => T + (H - T - B) * (1 - v / top);
+  const band = (W - L - R) / months.length;
+  const bw = Math.min(24, band * 0.6);
+  const short = (v) => (v >= 1e6 ? 'R' + (v / 1e6).toFixed(v >= 1e7 ? 0 : 1) + 'm' : v >= 1e3 ? 'R' + Math.round(v / 1e3) + 'k' : 'R' + Math.round(v));
+  const svg = s('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, class: 'chart', role: 'img', 'aria-label': 'Sales per month' },
+    s('defs', {}, s('pattern', { id: 'hatch', width: 6, height: 6, patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)' },
+      s('rect', { width: 6, height: 6, fill: '#fbeadf' }), s('line', { x1: 0, y1: 0, x2: 0, y2: 6, stroke: '#DE6D2A', 'stroke-width': 2 }))));
+  for (let i = 0; i <= 2; i++) {
+    const v = top * i / 2;
+    svg.append(s('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), stroke: '#e1e5e1', 'stroke-width': 1 }),
+      s('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end', class: 'ax' }, document.createTextNode(short(v))));
+  }
+  const tip = h('div', { class: 'charttip' });
+  const bar = (x, y0, y1, fill, rounded) => {
+    const hgt = Math.max(0, y1 - y0);
+    if (!hgt) return null;
+    if (!rounded) return s('rect', { x, y: y0, width: bw, height: hgt, fill });
+    const r = Math.min(4, hgt);
+    return s('path', { d: `M${x},${y1} V${y0 + r} Q${x},${y0} ${x + r},${y0} H${x + bw - r} Q${x + bw},${y0} ${x + bw},${y0 + r} V${y1} Z`, fill });
+  };
+  const curMonth = today.slice(0, 8) + '01';
+  months.forEach((m, i) => {
+    const x = L + band * i + (band - bw) / 2;
+    const base = y(0);
+    const g = s('g', { class: 'barg' });
+    const split = m.first === curMonth && m.total > m.done;
+    if (split) {
+      const yDone = y(m.done), yTot = y(m.total);
+      g.append(...[bar(x, yTot, yDone - (m.done ? 2 : 0), 'url(#hatch)', true), bar(x, yDone, base, '#DE6D2A', false)].filter(Boolean));
+    } else {
+      const b2 = bar(x, y(m.total), base, '#DE6D2A', true); if (b2) g.append(b2);
+    }
+    g.append(s('rect', { x: L + band * i, y: T, width: band, height: H - T - B, fill: 'transparent' }));
+    g.append(s('text', { x: x + bw / 2, y: H - 9, 'text-anchor': 'middle', class: 'ax' + (m.first === curMonth ? ' cur' : '') }, document.createTextNode(shortMonth(m.first))));
+    if (m.first === curMonth || i === months.length - 1) g.append(s('text', { x: x + bw / 2, y: y(m.total) - 6, 'text-anchor': 'middle', class: 'val' }, document.createTextNode(short(m.total))));
+    g.addEventListener('mouseenter', () => { tip.style.display = 'block'; tip.replaceChildren(h('b', {}, new Date(m.first + 'T12:00:00Z').toLocaleDateString('en-ZA', { month: 'long', year: 'numeric', timeZone: 'UTC' })),
+      h('div', {}, money(m.total)), split ? h('div', { class: 'muted' }, `${money(m.done)} delivered · ${money(m.total - m.done)} to come`) : null);
+      const box = svg.getBoundingClientRect(); tip.style.left = Math.min(box.width - 170, Math.max(0, (x / W) * box.width - 60)) + 'px'; });
+    g.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+    g.addEventListener('click', () => onPick(m));
+    svg.append(g);
+  });
+  const key = h('div', { class: 'chartkey' }, h('span', { class: 'sw solid' }), 'Delivered', h('span', { class: 'sw hatch' }), 'Still scheduled (this month)');
+  return h('div', { class: 'chartwrap' }, svg, tip, key);
 }
 
 // One delivery: quantity, notes, skip. The truck is chosen on the Delivery schedule (tick the customer, Move).
