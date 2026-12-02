@@ -100,6 +100,24 @@
   dialog.wide { width: min(860px, 96vw); }
   .dlist { max-height: 65vh; overflow: auto; margin: -18px; }
   .show-sm { display: none; }
+  .stockgrid { max-height: calc(100vh - 260px); overflow: auto; }
+  .stockgrid th, .stockgrid td { white-space: nowrap; }
+  .stockgrid thead th { position: sticky; top: 0; z-index: 2; }
+  .stockgrid tfoot th { position: sticky; bottom: 0; z-index: 2; }
+  .stockgrid .stick { position: sticky; left: 0; background: var(--panel); z-index: 1; border-right: 1px solid var(--line); }
+  .stockgrid thead .stick, .stockgrid tfoot .stick { z-index: 3; background: #fafbfa; }
+  .stockgrid td.click, .stockgrid th.click { cursor: pointer; }
+  .stockgrid td.click:hover, .stockgrid th.click:hover { background: var(--brand-soft); }
+  .stockgrid .tot { font-weight: 700; background: #fafbfa; }
+  .printonly { display: none; }
+  @media print {
+    header, nav, .tiles, .noprint, .toolbar, #toast { display: none !important; }
+    .printonly { display: block; }
+    main { padding: 0; max-width: none; }
+    .stockgrid { max-height: none; overflow: visible; border: none; }
+    .stockgrid .stick, .stockgrid thead th, .stockgrid tfoot th { position: static; }
+    body { background: #fff; font-size: 11px; }
+  }
   .subtabs.inpanel { margin: 0; padding: 0 8px; background: #fafbfa; }
   .tabbar { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
   .invline { font-size: 12px; margin-top: 3px; }

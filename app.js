@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-02.7';
+const APP_VERSION = '2026-12-02.8';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -16,11 +16,11 @@ const LINK_TYPE = new URLSearchParams(location.hash.replace(/^#/, '')).get('type
 const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
 const FREQ_LABEL = { once: 'Once off', weekly: 'Weekly', fortnightly: 'Fortnightly' };
 const TABS = [
-  ['home', 'Dashboard'], ['schedule', 'Delivery schedule'], ['orders', 'Orders'], ['customers', 'Customers'],
+  ['home', 'Dashboard'], ['schedule', 'Delivery schedule'], ['stock', 'Stock schedule'], ['orders', 'Orders'], ['customers', 'Customers'],
   ['products', 'Products'], ['vehicles', 'Vehicles'], ['staff', 'Staff', 'admin'],
 ];
 
-const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, companyTab: 'clients' };
+const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, companyTab: 'clients', stockFrom: null, stockTo: null };
 
 // ------------------------------------------------------------------------------------------------
 // Small helpers
@@ -176,7 +176,7 @@ function renderTab() {
   const main = document.getElementById('main');
   if (!main) return;
   const view = { home: viewHome, schedule: viewSchedule, orders: viewOrders, customers: viewCustomers, products: viewProducts,
-    vehicles: viewVehicles, staff: viewStaff }[state.tab] || viewHome;
+    vehicles: viewVehicles, staff: viewStaff, stock: viewStock }[state.tab] || viewHome;
   main.replaceChildren(loading());
   Promise.resolve(view(main)).catch((err) => { fail(err); main.replaceChildren(h('div', { class: 'empty' }, 'Could not load: ' + (err.message || err))); });
 }
@@ -344,6 +344,101 @@ async function viewSchedule(main) {
       needs.length ? h('table', {}, h('tbody', {}, needs.map((n) => h('tr', {}, h('td', {}, n.item_name), h('td', { class: 'num' }, n.quantity)))))
         : h('div', { class: 'empty' }, 'Nothing to pack.')));
 }
+// ------------------------------------------------------------------------------------------------
+// Stock schedule: how much of each item is needed per day for the scheduled deliveries in a date range
+// ------------------------------------------------------------------------------------------------
+async function viewStock(main) {
+  const today = isoToday();
+  if (!state.stockFrom) { state.stockFrom = addDays(today, 1); state.stockTo = addDays(today, 7); }
+  if (state.stockTo < state.stockFrom) state.stockTo = state.stockFrom;
+  const from = state.stockFrom, to = state.stockTo;
+  const set = (f, t) => { state.stockFrom = f; state.stockTo = t; renderTab(); };
+  const monday = (iso) => addDays(iso, -((new Date(iso + 'T12:00:00Z').getUTCDay() + 6) % 7));
+  const fromIn = h('input', { type: 'date', value: from, onchange: (e) => set(e.target.value, to < e.target.value ? e.target.value : to) });
+  const toIn = h('input', { type: 'date', value: to, onchange: (e) => set(from, e.target.value) });
+  const quick = (label, f, t) => h('button', { class: f === from && t === to ? 'primary' : '', onclick: () => set(f, t) }, label);
+  const days = [];
+  for (let d = from; d <= to && days.length < 62; d = addDays(d, 1)) days.push(d);
+  const toolbar = h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Stock schedule'),
+    h('label', { class: 'muted' }, 'From ', fromIn), h('label', { class: 'muted' }, 'to ', toIn),
+    h('span', { class: 'seg' }, quick('Tomorrow', addDays(today, 1), addDays(today, 1)), quick('Next 7 days', addDays(today, 1), addDays(today, 7)),
+      quick('This week', monday(today), addDays(monday(today), 6)), quick('Next week', addDays(monday(today), 7), addDays(monday(today), 13))),
+    h('span', { class: 'spacer' }), h('button', { onclick: () => window.print() }, '🖨 Print'), h('button', { onclick: () => csv() }, '⬇ CSV'));
+  if (days.length && days[days.length - 1] < to) toolbar.append(h('span', { class: 'warntext' }, 'Showing the first 62 days'));
+  const last = days[days.length - 1];
+  const [needs, totals] = await Promise.all([
+    qAll(() => sb.from('fruit_needs').select('item_id,item_name,delivery_date,quantity').eq('branch_id', state.branchId).gte('delivery_date', from).lte('delivery_date', last).order('item_name')),
+    q(sb.from('daily_totals').select('delivery_date,deliveries,trays').eq('branch_id', state.branchId).gte('delivery_date', from).lte('delivery_date', last)),
+  ]);
+  const items = new Map();
+  for (const n of needs) {
+    if (!items.has(n.item_id)) items.set(n.item_id, { id: n.item_id, name: n.item_name, byDay: {}, total: 0 });
+    const it = items.get(n.item_id); it.byDay[n.delivery_date] = (it.byDay[n.delivery_date] || 0) + Number(n.quantity); it.total += Number(n.quantity);
+  }
+  const list = [...items.values()].sort((a, b) => b.total - a.total || a.name.localeCompare(b.name));
+  const dayTotal = (d) => list.reduce((s2, it) => s2 + (it.byDay[d] || 0), 0);
+  const dayLabel = (d) => new Date(d + 'T12:00:00Z').toLocaleDateString('en-ZA', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' });
+  const rangeLabel = from === last ? niceDate(from) : `${niceDate(from)} to ${niceDate(last)}`;
+  const busiest = days.reduce((best, d) => (dayTotal(d) > dayTotal(best || d) ? d : (best || d)), null);
+  const tot = new Map(totals.map((t) => [t.delivery_date, t]));
+
+  // Which products need this item (and how many of them), for one day or the whole range.
+  const breakdown = async (it, d) => {
+    const f = d || from, t = d || last;
+    const [prods, defs] = await Promise.all([
+      q(sb.rpc('sales_by_product', { p_branch: state.branchId, p_from: f, p_to: t })),
+      qAll(() => sb.from('product_items').select('product_id,item_id,quantity').eq('branch_id', state.branchId)),
+    ]);
+    const rows = [];
+    for (const p of prods) {
+      for (const x of defs.filter((y) => y.product_id === p.product_id && (!it || y.item_id === it.id))) {
+        rows.push({ product: p.product_name, trays: Number(p.trays), each: x.quantity, need: Number(p.trays) * x.quantity, item: (items.get(x.item_id) || {}).name || '' });
+      }
+    }
+    rows.sort((a, b) => b.need - a.need);
+    const dlg = dialog(`${it ? it.name : 'All items'} — ${d ? niceDate(d) : rangeLabel}`, rows.length ? h('div', { class: 'dlist' }, h('table', {},
+      h('thead', {}, h('tr', {}, h('th', {}, 'Product'), it ? null : h('th', {}, 'Item'), h('th', { class: 'num' }, 'Ordered'), h('th', { class: 'num' }, 'Each has'), h('th', { class: 'num' }, 'Needed'))),
+      h('tbody', {}, rows.map((r) => h('tr', {}, h('td', {}, r.product), it ? null : h('td', {}, r.item), h('td', { class: 'num' }, r.trays), h('td', { class: 'num' }, r.each), h('td', { class: 'num' }, r.need)))),
+      h('tfoot', {}, h('tr', {}, h('th', {}, 'Total'), it ? null : h('th', {}), h('th', {}), h('th', {}), h('th', { class: 'num' }, rows.reduce((s2, r) => s2 + r.need, 0))))))
+      : h('div', { class: 'empty' }, 'Nothing needed.'), [{ label: 'Close' }]);
+    dlg.classList.add('wide');
+  };
+  const dayDialog = (d) => {
+    const rows = list.filter((it) => it.byDay[d]).sort((a, b) => b.byDay[d] - a.byDay[d]);
+    const t = tot.get(d);
+    const dlg = dialog(`Stock needed — ${niceDate(d)}`, h('div', {}, t ? h('div', { class: 'muted', style: 'margin-bottom:8px' }, `${t.deliveries} deliveries · ${t.trays} trays`) : null,
+      rows.length ? h('div', { class: 'dlist' }, h('table', {}, h('tbody', {}, rows.map((it) => h('tr', { class: 'click', onclick: () => { dlg.close(); breakdown(it, d); } },
+        h('td', {}, it.name), h('td', { class: 'num' }, it.byDay[d])))))) : h('div', { class: 'empty' }, 'Nothing needed.')),
+    [{ label: 'Open delivery schedule', run: () => { openDay(d); } }, { label: 'Close' }]);
+  };
+  const csv = () => {
+    const esc = (v) => (/[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v));
+    const lines = [['Item', ...days, 'Total'].map(esc).join(',')];
+    for (const it of list) lines.push([it.name, ...days.map((d) => it.byDay[d] || 0), it.total].map(esc).join(','));
+    lines.push(['Total', ...days.map(dayTotal), list.reduce((s2, it) => s2 + it.total, 0)].map(esc).join(','));
+    const a = h('a', { href: URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/csv' })), download: `stock-schedule_${from}_${last}.csv` });
+    document.body.append(a); a.click(); a.remove();
+  };
+
+  const grid = list.length ? h('div', { class: 'panel stockgrid' }, h('table', {},
+    h('thead', {}, h('tr', {}, h('th', { class: 'stick' }, 'Item'), days.map((d) => h('th', { class: 'num click', onclick: () => dayDialog(d), title: 'What is needed this day' },
+      dayLabel(d))), days.length > 1 ? h('th', { class: 'num tot' }, 'Total') : null)),
+    h('tbody', {}, list.map((it) => h('tr', {}, h('td', { class: 'stick click', onclick: () => breakdown(it, null) }, it.name),
+      days.map((d) => h('td', { class: 'num' + (it.byDay[d] ? ' click' : ' muted'), onclick: it.byDay[d] ? () => breakdown(it, d) : null }, it.byDay[d] || '–')),
+      days.length > 1 ? h('td', { class: 'num tot' }, it.total) : null))),
+    h('tfoot', {}, h('tr', {}, h('th', { class: 'stick' }, 'Total'), days.map((d) => h('th', { class: 'num' }, dayTotal(d) || '–')),
+      days.length > 1 ? h('th', { class: 'num tot' }, list.reduce((s2, it) => s2 + it.total, 0)) : null))))
+    : h('div', { class: 'panel' }, h('div', { class: 'empty' }, 'No deliveries scheduled in these days.'));
+  main.replaceChildren(toolbar,
+    h('div', { class: 'tiles' },
+      tile('Items needed', list.length, () => breakdown(null, null)),
+      tile('Total units', list.reduce((s2, it) => s2 + it.total, 0), () => breakdown(null, null)),
+      tile('Deliveries', totals.reduce((s2, t) => s2 + t.deliveries, 0), () => openDay(from)),
+      tile('Busiest day', busiest && dayTotal(busiest) ? dayLabel(busiest) : '–', busiest ? () => dayDialog(busiest) : null)),
+    h('div', { class: 'help muted noprint' }, `${rangeLabel}: scheduled deliveries × what is in each product (skipped days left out). Tap an item, day or number to see the products behind it.`),
+    h('h2', { class: 'printonly' }, `Stock schedule — ${rangeLabel}`), grid);
+}
+
 const weekdayName = (iso) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-ZA', { weekday: 'long', timeZone: 'UTC' });
 function renderTabKeepScroll() { const y = window.scrollY; Promise.resolve(renderTab()).then(() => setTimeout(() => window.scrollTo(0, y), 0)); }
 
