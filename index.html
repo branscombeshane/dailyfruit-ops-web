@@ -100,6 +100,17 @@
   dialog.wide { width: min(860px, 96vw); }
   .dlist { max-height: 65vh; overflow: auto; margin: -18px; }
   .show-sm { display: none; }
+  .custcols { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); gap: 16px; align-items: start; }
+  .custcols > .panel:first-child { position: sticky; top: 68px; max-height: calc(100vh - 84px); overflow: auto; }
+  tbody tr.sel td { background: var(--brand-soft); font-weight: 600; }
+  .client { border-top: 1px solid var(--line); }
+  .client:first-of-type { border-top: none; }
+  .clienthead { display: flex; gap: 10px; align-items: flex-start; padding: 10px 14px; background: #fafbfa; }
+  .locrow { display: flex; gap: 10px; align-items: flex-start; padding: 8px 14px 8px 30px; border-top: 1px dashed var(--line); }
+  .locrow.off { opacity: .6; }
+  .grow { flex: 1; min-width: 0; }
+  .btns { display: flex; gap: 6px; white-space: nowrap; }
+  .btns button { padding: 3px 10px; }
   .subtabs { display: flex; gap: 4px; margin: -6px 0 14px; border-bottom: 1px solid var(--line); }
   .subtabs button { border: none; background: none; border-radius: 0; padding: 8px 14px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
   .subtabs button.active { color: var(--ink); font-weight: 600; border-bottom-color: var(--brand); }
@@ -196,7 +207,7 @@
   .panel[data-veh] { scroll-margin-top: 70px; }
   details.runs > summary { padding: 10px 14px; cursor: pointer; color: var(--brand); font-weight: 600; }
   details.runs[open] > summary { border-bottom: 1px solid var(--line); }
-  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } .plan { grid-template-columns: 1fr; } .plan .unalloc details.truck { position: static; max-height: none; } }
+  @media (max-width: 900px) { .custcols { grid-template-columns: 1fr; } .custcols > .panel:first-child { position: static; max-height: 50vh; } .cols { grid-template-columns: 1fr; } .plan { grid-template-columns: 1fr; } .plan .unalloc details.truck { position: static; max-height: none; } }
   @media (max-width: 700px) {
     :root { font-size: 15px; }
     header { flex-wrap: wrap; height: auto; padding: 8px 12px 0; gap: 8px 12px; position: static; }
