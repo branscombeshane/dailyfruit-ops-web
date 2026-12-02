@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-02.2';
+const APP_VERSION = '2026-12-02.3';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -20,7 +20,7 @@ const TABS = [
   ['products', 'Products'], ['vehicles', 'Vehicles'], ['staff', 'Staff', 'admin'],
 ];
 
-const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null };
+const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all' };
 
 // ------------------------------------------------------------------------------------------------
 // Small helpers
@@ -911,7 +911,15 @@ function editLocation(company, l, contacts, after) {
 // ------------------------------------------------------------------------------------------------
 // Products and items
 // ------------------------------------------------------------------------------------------------
+// Products tab: two sub-pages, Products and Items.
 async function viewProducts(main) {
+  const sub = state.productsSub === 'items' ? 'items' : 'products';
+  const nav = h('div', { class: 'subtabs' }, [['products', 'Products'], ['items', 'Items']].map(([k, label]) =>
+    h('button', { class: sub === k ? 'active' : '', onclick: () => { state.productsSub = k; renderTab(); } }, label)));
+  return sub === 'items' ? viewItems(main, nav) : viewProductList(main, nav);
+}
+
+async function viewProductList(main, subnav) {
   const showInactive = h('input', { type: 'checkbox' });
   const search = h('input', { type: 'search', placeholder: 'Search products…' });
   const list = h('div', { class: 'panel' });
@@ -932,18 +940,98 @@ async function viewProducts(main) {
   };
   search.addEventListener('input', debounce(() => load().catch(fail), 300));
   showInactive.addEventListener('change', () => load().catch(fail));
-  main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Products'), search, h('label', { class: 'muted' }, showInactive, ' show inactive'),
-    h('span', { class: 'spacer' }), h('button', { onclick: () => newItem(load) }, '+ New fruit item'),
-    h('button', { class: 'primary', onclick: () => editProduct(null, items, load) }, '+ New product')), list);
+  main.replaceChildren(subnav, h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Products'), search, h('label', { class: 'muted' }, showInactive, ' show inactive'),
+    h('span', { class: 'spacer' }), h('button', { class: 'primary', onclick: () => editProduct(null, items, load) }, '+ New product')), list);
   await load();
 }
 
-function newItem(after) {
-  const name = h('input', {});
-  dialog('New fruit item', field('Name (e.g. "Apple")', name), [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
-    if (!name.value.trim()) throw new Error('Name is required');
-    await q(sb.from('items').insert({ branch_id: state.branchId, name: name.value.trim() })); toast('Saved'); await after();
-  } }]);
+// Items: the fruit (and other things) products are made of. Fruit needed = deliveries x what is in each product.
+async function viewItems(main, subnav) {
+  const today = isoToday(), tomorrow = addDays(today, 1), weekTo = addDays(today, 7);
+  const search = h('input', { type: 'search', placeholder: 'Search items…' });
+  const showInactive = h('input', { type: 'checkbox' });
+  const list = h('div', { class: 'panel' });
+  const tilesBox = h('div', { class: 'tiles' });
+  let all = [], products = [], needs = [];
+  const load = async () => {
+    list.replaceChildren(loading());
+    [all, products, needs] = await Promise.all([
+      q(sb.from('items').select('id,name,active').eq('branch_id', state.branchId).order('name')),
+      qAll(() => sb.from('products').select('id,name,price,vat_type,active,product_items(quantity,item_id,items(name))').eq('branch_id', state.branchId).order('name')),
+      qAll(() => sb.from('fruit_needs').select('item_id,delivery_date,quantity').eq('branch_id', state.branchId).gte('delivery_date', tomorrow).lte('delivery_date', weekTo)),
+    ]);
+    render();
+  };
+  const usedBy = (id) => products.filter((p) => p.product_items.some((x) => x.item_id === id));
+  const need = (id, from, to) => needs.filter((n) => n.item_id === id && n.delivery_date >= from && n.delivery_date <= to).reduce((s2, n) => s2 + Number(n.quantity), 0);
+  const render = () => {
+    const rows = all.map((i) => ({ ...i, used: usedBy(i.id), tomorrow: need(i.id, tomorrow, tomorrow), week: need(i.id, tomorrow, weekTo) }));
+    const active = rows.filter((r) => r.active);
+    const setFilter = (f) => { state.itemFilter = state.itemFilter === f ? 'all' : f; render(); };
+    tilesBox.replaceChildren(
+      tile('Active items', active.length, () => setFilter('all'), state.itemFilter === 'all' ? 'on' : ''),
+      tile('Used in products', active.filter((r) => r.used.some((p) => p.active)).length, () => setFilter('used'), state.itemFilter === 'used' ? 'on' : ''),
+      tile('Not in any product', active.filter((r) => !r.used.length).length, () => setFilter('unused'), (state.itemFilter === 'unused' ? 'on ' : '') + (active.some((r) => !r.used.length) ? 'warn' : '')),
+      tile('Needed tomorrow', active.filter((r) => r.tomorrow > 0).length, () => setFilter('tomorrow'), state.itemFilter === 'tomorrow' ? 'on' : ''),
+      tile('Inactive', rows.length - active.length, () => { showInactive.checked = true; setFilter('inactive'); }, state.itemFilter === 'inactive' ? 'on' : ''));
+    const s2 = search.value.trim().toLowerCase();
+    let shown = rows.filter((r) => (showInactive.checked || r.active) && (!s2 || r.name.toLowerCase().includes(s2)));
+    if (state.itemFilter === 'used') shown = shown.filter((r) => r.used.some((p) => p.active));
+    if (state.itemFilter === 'unused') shown = shown.filter((r) => !r.used.length);
+    if (state.itemFilter === 'tomorrow') shown = shown.filter((r) => r.tomorrow > 0).sort((x, y) => y.tomorrow - x.tomorrow);
+    if (state.itemFilter === 'inactive') shown = shown.filter((r) => !r.active);
+    list.replaceChildren(shown.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', {}, 'Used in'),
+      h('th', { class: 'num' }, 'Tomorrow'), h('th', { class: 'num hide-sm' }, 'Next 7 days'))),
+    h('tbody', {}, shown.map((r) => h('tr', { class: 'click', onclick: () => editItem(r, r.used, items0(), load) },
+      h('td', {}, r.name, r.active ? null : h('span', { class: 'badge' }, 'inactive')),
+      h('td', { class: r.used.length ? 'muted' : 'warntext' }, r.used.length ? `${r.used.length} product${r.used.length === 1 ? '' : 's'}` : 'not in any product',
+        r.used.length ? h('div', { class: 'small hide-sm' }, r.used.slice(0, 4).map((p) => p.name).join(', ') + (r.used.length > 4 ? ` +${r.used.length - 4} more` : '')) : null),
+      h('td', { class: 'num' }, r.tomorrow || ''), h('td', { class: 'num hide-sm' }, r.week || ''))))) : h('div', { class: 'empty' }, s2 ? 'Nothing matches.' : 'No items here.'));
+  };
+  const items0 = () => all;
+  search.addEventListener('input', debounce(render, 200));
+  showInactive.addEventListener('change', () => { if (!showInactive.checked && state.itemFilter === 'inactive') state.itemFilter = 'all'; render(); });
+  main.replaceChildren(subnav, h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Items'), search, h('label', { class: 'muted' }, showInactive, ' show inactive'),
+    h('span', { class: 'spacer' }), h('button', { class: 'primary', onclick: () => editItem(null, [], all, load) }, '+ New item')),
+  tilesBox, h('div', { class: 'help muted' }, 'Tomorrow / next 7 days: how many are needed for the scheduled deliveries (what is in each product × deliveries).'), list);
+  await load();
+}
+
+// New item or edit one: name, active, and the products it is in (tap one to edit that product).
+function editItem(it, used, items, after) {
+  const isNew = !it;
+  it = it || { name: '', active: true };
+  const name = h('input', { value: it.name });
+  const active = h('input', { type: 'checkbox', checked: it.active });
+  const usedList = used.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Product'), h('th', { class: 'num' }, 'In one unit'), h('th', { class: 'num' }, 'Price'))),
+    h('tbody', {}, used.map((p) => h('tr', { class: 'click', onclick: () => { dlg.close(); editProduct(p, items, after); } },
+      h('td', {}, p.name, p.active ? null : h('span', { class: 'badge' }, 'inactive')),
+      h('td', { class: 'num' }, (p.product_items.find((x) => x.item_id === it.id) || {}).quantity), h('td', { class: 'num' }, money(p.price))))))
+    : h('div', { class: 'muted' }, isNew ? '' : 'Not in any product yet: add it to a product on the Products page.');
+  const actions = [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
+    const n = name.value.trim();
+    if (!n) throw new Error('Name is required');
+    if (items.some((x) => x.id !== it.id && x.name.trim().toLowerCase() === n.toLowerCase())) throw new Error(`There is already an item called "${n}"`);
+    if (!isNew && !active.checked && it.active && used.some((p) => p.active)) {
+      if (!confirm(`"${it.name}" is in ${used.filter((p) => p.active).length} active product(s). Switch it off anyway? Those products keep it until you edit them.`)) return false;
+    }
+    if (isNew) await q(sb.from('items').insert({ branch_id: state.branchId, name: n, active: active.checked }));
+    else await q(sb.from('items').update({ name: n, active: active.checked }).eq('id', it.id));
+    toast('Saved'); await after();
+  } }];
+  if (!isNew && !used.length && isAdmin()) actions.unshift({ label: 'Delete', class: 'danger', run: async () => {
+    if (!confirm(`Delete "${it.name}"? It is not in any product.`)) return false;
+    const { data, error } = await sb.from('items').delete().eq('id', it.id).select('id');
+    if (error) throw new Error(/foreign key/i.test(error.message) ? 'It is still used by a product.' : error.message);
+    if (!data || !data.length) throw new Error('Not deleted: only an admin can delete. Untick "active" instead.');
+    toast('Deleted'); await after();
+  } });
+  const dlg = dialog(isNew ? 'New item' : it.name, h('div', { style: 'display:grid;gap:10px' }, field('Name (e.g. "Apple")', name),
+    h('label', { class: 'muted' }, active, ' active (can be put in products)'),
+    isNew ? null : h('div', { class: 'field' }, `Used in ${used.length} product${used.length === 1 ? '' : 's'}`, usedList),
+    !isNew && used.length ? h('div', { class: 'muted' }, 'Renaming changes the name everywhere (fruit needed, Procurement\'s shopping list matches by name, so check its mapping after a rename).') : null),
+  actions);
+  if (used.length) dlg.classList.add('wide');
 }
 
 function editProduct(p, items, after) {
