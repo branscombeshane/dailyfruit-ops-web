@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-03.3';
+const APP_VERSION = '2026-12-03.4';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1000,11 +1000,11 @@ async function showCompany(id, box, reloadList) {
   const live = locations.filter((l) => l.active);
   const invoicesOf = (p) => { const n = live.filter((l) => l.contact_id === p.id).length; return n ? (p.invoice_per_location ? n : 1) : 0; };
   const locRow = (l) => h('div', { class: 'locrow' + (l.active ? '' : ' off') },
-    h('div', { class: 'grow' }, h('div', {}, l.name, l.active ? null : h('span', { class: 'badge' }, 'inactive')),
+    h('div', { class: 'grow' }, h('div', {}, h('span', { class: 'kind k-lo' }, 'Location'), l.name, l.active ? null : h('span', { class: 'badge' }, 'inactive')),
       h('div', { class: 'muted small' }, [l.address_line1, l.city].filter(Boolean).join(', ')),
       l.delivery_contact_id ? h('div', { class: 'muted small' }, 'Delivery contact: ', person(l.delivery_contact_id)) : null),
     h('div', { class: 'btns' }, l.active ? h('button', { onclick: () => newLine({ id: l.id, label: `${c.name} — ${l.name}` }, async () => {}) }, '+ Order') : null,
-      h('button', { onclick: () => editLocation(c, l, contacts, refresh) }, 'Edit')));
+      h('button', { onclick: () => editLocation(c, l, contacts, refresh) }, 'Edit location')));
   const isClient = (p) => locations.some((l) => l.contact_id === p.id) || !locations.some((l) => l.delivery_contact_id === p.id);
   const clients = contacts.filter(isClient);
   const others = contacts.filter((p) => !isClient(p));
@@ -1014,17 +1014,18 @@ async function showCompany(id, box, reloadList) {
     const invLine = n ? h('div', { class: 'invline' }, '🧾 ', h('b', {}, p.invoice_per_location && n > 1 ? `${n} invoices a month, one per location` : '1 invoice a month'),
       p.invoice_per_location || n < 2 ? '' : `, ${n} locations as line items`) : null;
     return h('div', { class: 'client', 'data-client': p.id },
-      h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('b', {}, person(p.id)),
+      h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('span', { class: 'kind k-cl' }, 'Client'), h('b', {}, person(p.id)),
         p.active ? null : h('span', { class: 'badge' }, 'inactive'),
         h('div', { class: 'muted small' }, [p.email, p.phone].filter(Boolean).join(' · ') || 'no e-mail or phone'), invLine),
       h('div', { class: 'btns' }, h('button', { onclick: () => editLocation(c, { contact_id: p.id }, contacts, refresh) }, '+ Location'),
-        h('button', { onclick: () => editContact(c, p, refresh) }, 'Edit'))),
+        h('button', { onclick: () => editContact(c, p, refresh) }, 'Edit client'))),
       mine.length ? mine.map(locRow) : h('div', { class: 'muted small locrow' }, 'No locations yet.'));
   };
   const orphans = locations.filter((l) => !l.contact_id || !contacts.some((p) => p.id === l.contact_id));
   const totalInv = clients.reduce((s2, p) => s2 + invoicesOf(p), 0) + (orphans.some((l) => l.active) ? 1 : 0);
   const clientsBody = h('div', {},
-    h('div', { class: 'tabbar' }, h('span', { class: 'muted small' }, 'Each client gets their own invoices and statement, with the company details above. + Location adds a delivery place for that client.'),
+    h('div', { class: 'tabbar' }, h('span', { class: 'muted small' }, h('span', { class: 'kind k-co' }, 'Company'), '→ ', h('span', { class: 'kind k-cl' }, 'Client'), '→ ', h('span', { class: 'kind k-lo' }, 'Location'),
+      ' Each client gets their own invoices and statement, with the company details above. A location is a delivery place of that client.'),
       h('span', { style: 'flex:1' }), h('button', { class: 'primary', onclick: () => editContact(c, null, refresh) }, '+ Client')),
     orphans.length ? h('div', { class: 'client' }, h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('b', { class: 'warntext' }, 'Locations without a client'),
       h('div', { class: 'muted small' }, 'Every location must belong to a client: open each one and choose its client.'))), orphans.map(locRow)) : null,
@@ -1037,8 +1038,8 @@ async function showCompany(id, box, reloadList) {
     h('span', { class: 'muted' }, `${clients.length} client${clients.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'} · ${totalInv} invoice${totalInv === 1 ? '' : 's'} a month`)),
   clientsBody);
   box.replaceChildren(h('div', { class: 'detail' },
-    h('div', { class: 'panel' }, h('div', { class: 'head' }, c.name, h('span', { class: 'spacer', style: 'flex:1' }),
-      h('button', { onclick: () => editCompany(c, async () => { await reloadList(); refresh(); }) }, 'Edit')),
+    h('div', { class: 'panel co-panel' }, h('div', { class: 'head' }, h('span', { class: 'kind k-co' }, 'Company'), c.name, h('span', { class: 'spacer', style: 'flex:1' }),
+      h('button', { onclick: () => editCompany(c, async () => { await reloadList(); refresh(); }) }, 'Edit company')),
     h('div', { style: 'padding:12px 14px;display:grid;gap:4px' },
       h('div', {}, h('span', { class: 'muted' }, 'Invoicing: '), c.invoicing === 'manual' ? 'by hand' : 'monthly'),
       h('div', {}, h('span', { class: 'muted' }, 'VAT: '), c.vat_treatment === 'registered' ? `registered (${c.vat_number || 'no number'})` : 'not registered'),
