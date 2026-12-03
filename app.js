@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-03.2';
+const APP_VERSION = '2026-12-03.3';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -20,7 +20,7 @@ const TABS = [
   ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['staff', 'Users', 'admin'],
 ];
 
-const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, companyTab: 'clients', stockFrom: null, stockTo: null };
+const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, companyTab: 'clients', stockFrom: null, stockTo: null, ordFilter: 'active', ordSort: 'name', ordSearch: '' };
 
 // ------------------------------------------------------------------------------------------------
 // Small helpers
@@ -778,34 +778,98 @@ function editDelivery(r, truckLabel) {
 // ------------------------------------------------------------------------------------------------
 // Orders (order lines)
 // ------------------------------------------------------------------------------------------------
+// Orders, organised: one card per customer (company) -> each delivery location (with its client) -> its order lines,
+// each line with a Mon-Sun strip of what is delivered on which day. Filter tiles, search, sort by name or weekly value.
 async function viewOrders(main) {
-  const search = h('input', { type: 'search', placeholder: 'Search customer or location…', style: 'min-width:280px' });
-  const showEnded = h('input', { type: 'checkbox' });
-  const list = h('div', { class: 'panel' }, loading());
-  const load = async () => {
-    list.replaceChildren(loading());
-    let query = sb.from('order_lines_view').select('*').eq('branch_id', state.branchId)
-      .order('company_name').order('location_name').order('start_date').range(0, 999);
-    if (!showEnded.checked) query = query.eq('is_current', true);
-    const s = search.value.trim().replace(/[%,()*]/g, ' ');
-    if (s) query = query.or(`company_name.ilike.*${s}*,location_name.ilike.*${s}*,product_name.ilike.*${s}*`);
-    const rows = await q(query);
-    list.replaceChildren(rows.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Customer'), h('th', {}, 'Location'),
-      h('th', {}, 'Product'), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'How often'), h('th', {}, 'From'), h('th', {}, 'Until'))),
-    h('tbody', {}, rows.map((r) => h('tr', { class: 'click', onclick: () => editLine(r, load) },
-      h('td', {}, r.company_name), h('td', {}, r.location_name), h('td', {}, r.product_name), h('td', { class: 'num' }, r.quantity),
-      h('td', {}, FREQ_LABEL[r.frequency], r.frequency !== 'once' ? h('div', { class: 'muted' }, daysLabel(r.weekdays)) : null),
-      h('td', {}, niceDate(r.start_date)),
-      h('td', {}, r.end_date ? niceDate(r.end_date) : h('span', { class: 'badge green' }, 'ongoing'))))))
-      : h('div', { class: 'empty' }, s ? 'Nothing matches.' : 'No orders yet.'));
-    if (rows.length === 1000) list.prepend(h('div', { class: 'note' }, 'Showing the first 1,000 lines: search to narrow it down.'));
+  const today = isoToday(), in30 = addDays(today, 30);
+  const [lines, locs, people] = await Promise.all([
+    qAll(() => sb.from('order_lines_view').select('*').eq('branch_id', state.branchId).order('company_name').order('location_name').order('product_name')),
+    qAll(() => sb.from('locations').select('id,name,address_line1,city,contact_id').eq('branch_id', state.branchId)),
+    qAll(() => sb.from('contacts').select('id,first_name,last_name').eq('branch_id', state.branchId)),
+  ]);
+  const locById = new Map(locs.map((l) => [l.id, l]));
+  const nameOf = new Map(people.map((p) => [p.id, `${p.first_name} ${p.last_name || ''}`.trim()]));
+  const reload = () => renderTabKeepScroll();
+  // Deliveries a week for a line (fortnightly = half), and its weekly value.
+  const perWeek = (r) => (r.frequency === 'weekly' ? (r.weekdays || []).length : r.frequency === 'fortnightly' ? (r.weekdays || []).length / 2 : 0);
+  const weekVal = (r) => perWeek(r) * r.quantity * Number(r.product_price || 0);
+  const isRegular = (r) => r.frequency !== 'once';
+  const running = (r) => r.is_current;
+  const FILTERS = {
+    active: { label: 'Active customers', test: (r) => running(r) && (isRegular(r) ? true : r.start_date >= today), sub: 'running and upcoming orders' },
+    regular: { label: 'Regular order lines', test: (r) => running(r) && isRegular(r) && r.start_date <= today, sub: 'weekly and fortnightly, running now' },
+    once: { label: 'Once-off orders', test: (r) => r.frequency === 'once' && r.start_date >= today, sub: 'still to deliver' },
+    starting: { label: 'Starting soon', test: (r) => isRegular(r) && r.start_date > today && r.start_date <= in30, sub: 'regular, next 30 days' },
+    ending: { label: 'Ending soon', test: (r) => isRegular(r) && r.end_date && r.end_date >= today && r.end_date <= in30, sub: 'regular, next 30 days' },
+    ended: { label: 'Ended', test: (r) => !running(r), sub: 'stopped orders' },
   };
-  search.addEventListener('input', debounce(() => load().catch(fail), 300));
-  showEnded.addEventListener('change', () => load().catch(fail));
-  main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Orders'), search,
-    h('label', { class: 'muted' }, showEnded, ' show ended'), h('span', { class: 'spacer' }),
-    h('button', { class: 'primary', onclick: () => newLine(null, load) }, '+ New order line')), list);
-  await load();
+  const searchIn = h('input', { type: 'search', placeholder: 'Search customer, location, client or product…', value: state.ordSearch, style: 'min-width:300px' });
+  const sortSel = h('select', {}, h('option', { value: 'name', selected: state.ordSort === 'name' }, 'Sort: A–Z'),
+    h('option', { value: 'value', selected: state.ordSort === 'value' }, 'Sort: biggest weekly value'));
+  const tiles = h('div', { class: 'tiles' });
+  const box = h('div', {});
+  const dayStrip = (r) => h('div', { class: 'wk' }, WEEKDAYS.map(([d, lab]) => {
+    const on = r.frequency === 'once' ? (new Date(r.start_date + 'T12:00:00Z').getUTCDay() || 7) === d : (r.weekdays || []).includes(d);
+    return h('span', { class: 'wd' + (on ? ' on' : ''), title: lab }, h('small', {}, lab.slice(0, 2)), on ? r.quantity : '·');
+  }));
+  const lineRow = (r) => h('div', { class: 'oline' + (running(r) ? '' : ' ended'), onclick: () => editLine(r, reload) },
+    h('div', { class: 'prod' }, h('b', {}, r.product_name), h('div', { class: 'muted small' },
+      r.frequency === 'once' ? `Once off · ${niceDate(r.start_date)}` : r.start_date > today ? FREQ_LABEL[r.frequency] + ' ' : `${FREQ_LABEL[r.frequency]} · from ${niceDate(r.start_date)}`,
+      r.end_date && r.frequency !== 'once' ? h('span', { class: r.end_date <= in30 && r.end_date >= today ? 'warntext' : '' }, ` · until ${niceDate(r.end_date)}`) : null,
+      r.start_date > today && r.frequency !== 'once' ? h('span', { class: 'badge green' }, 'starts ' + niceDate(r.start_date)) : null)),
+    dayStrip(r),
+    h('div', { class: 'num val hide-sm' }, perWeek(r) ? money(weekVal(r)) + '/wk' : money(r.quantity * Number(r.product_price || 0))));
+  const render = () => {
+    const f = FILTERS[state.ordFilter] || FILTERS.active;
+    const s2 = state.ordSearch.trim().toLowerCase();
+    const counts = {};
+    for (const [k, F] of Object.entries(FILTERS)) {
+      const sel = lines.filter(F.test);
+      counts[k] = k === 'active' ? new Set(sel.map((r) => r.company_id)).size : sel.length;
+    }
+    tiles.replaceChildren(...Object.entries(FILTERS).map(([k, F]) => tile(F.label, counts[k], () => { state.ordFilter = k; render(); },
+      (state.ordFilter === k ? 'on' : '') + (k === 'ending' && counts[k] ? ' warn' : ''))));
+    let sel = lines.filter(f.test);
+    if (s2) sel = sel.filter((r) => {
+      const l = locById.get(r.location_id) || {};
+      return [r.company_name, r.location_name, r.product_name, l.address_line1, nameOf.get(l.contact_id)].some((x) => String(x || '').toLowerCase().includes(s2));
+    });
+    // company -> location -> lines
+    const cos = new Map();
+    for (const r of sel) {
+      if (!cos.has(r.company_id)) cos.set(r.company_id, { id: r.company_id, name: r.company_name, locs: new Map(), value: 0, trays: 0 });
+      const c = cos.get(r.company_id);
+      if (!c.locs.has(r.location_id)) c.locs.set(r.location_id, []);
+      c.locs.get(r.location_id).push(r);
+      if (running(r)) { c.value += weekVal(r); c.trays += perWeek(r) * r.quantity; }
+    }
+    let list = [...cos.values()];
+    list.sort(state.ordSort === 'value' ? (x, y) => y.value - x.value || x.name.localeCompare(y.name) : (x, y) => x.name.localeCompare(y.name));
+    const openAll = list.length <= 12 || !!s2;
+    const shown = list.slice(0, 600);
+    box.replaceChildren(
+      h('div', { class: 'muted small', style: 'margin:0 0 8px' }, `${f.label}: ${list.length} customer${list.length === 1 ? '' : 's'}, ${sel.length} order line${sel.length === 1 ? '' : 's'}` +
+        (list.length > shown.length ? ` (first ${shown.length} shown: search to narrow down)` : '') + '. Tap a customer to open it, a line to change it.'),
+      shown.length ? h('div', {}, shown.map((c) => h('details', { class: 'ocard', open: openAll },
+        h('summary', {}, h('b', {}, c.name), h('span', { class: 'spacer' }),
+          h('span', { class: 'muted small' }, `${c.locs.size} location${c.locs.size === 1 ? '' : 's'}`),
+          c.trays ? h('span', { class: 'chip-s' }, `${Math.round(c.trays * 10) / 10} trays/wk`) : null,
+          c.value ? h('span', { class: 'chip-s strong' }, money(c.value) + '/wk') : null),
+        [...c.locs].map(([lid, ls]) => {
+          const l = locById.get(lid) || { name: ls[0].location_name };
+          const client = nameOf.get(l.contact_id);
+          return h('div', { class: 'oloc' },
+            h('div', { class: 'olochead' }, h('div', { class: 'grow' }, h('b', {}, l.name), client && client !== l.name ? h('span', { class: 'muted' }, ' · client ' + client) : null,
+              h('div', { class: 'muted small' }, [l.address_line1, l.city].filter(Boolean).join(', '))),
+            h('button', { onclick: (e) => { e.stopPropagation(); newLine({ id: lid, label: `${c.name} — ${l.name}` }, reload); } }, '+ Line')),
+            ls.map(lineRow));
+        })))) : h('div', { class: 'panel' }, h('div', { class: 'empty' }, s2 ? 'Nothing matches.' : 'No orders here.')));
+  };
+  searchIn.addEventListener('input', debounce(() => { state.ordSearch = searchIn.value; render(); }, 250));
+  sortSel.addEventListener('change', () => { state.ordSort = sortSel.value; render(); });
+  main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Orders'), searchIn, sortSel, h('span', { class: 'spacer' }),
+    h('button', { class: 'primary', onclick: () => newLine(null, reload) }, '+ New order line')), tiles, box);
+  render();
 }
 
 async function productOptions(selectedId) {
