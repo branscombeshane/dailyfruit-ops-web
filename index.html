@@ -171,6 +171,13 @@
   details.endedlines > summary { padding: 6px 14px 6px 34px; cursor: pointer; color: var(--muted); font-size: 12px; }
   .oline.hit { background: #fff8e8; box-shadow: inset 3px 0 0 var(--brand); }
   .closedp { border-color: #f0c9a0; }
+  .simpleloc { border-top: 1px dashed var(--line); }
+  .simplehead { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 14px; background: #fafbfa; }
+  .simplehead .grow { flex: 1; min-width: 180px; }
+  .simpleloc .locbody .oline, .simpleloc .locinfo, .simpleloc .locbtns { padding-left: 14px; }
+  .growbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 10px 14px; border-top: 1px solid var(--line); background: #fafbfa; }
+  .growbar button { padding: 3px 10px; }
+  .formsec { font-weight: 600; font-size: 13px; border-top: 1px solid var(--line); padding-top: 10px; margin-top: 4px; }
   .closedp > .head { background: #fff3e0; }
   details.others > summary { padding: 10px 14px; cursor: pointer; color: var(--muted); border-top: 1px solid var(--line); }
   .custcols { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); gap: 16px; align-items: start; }

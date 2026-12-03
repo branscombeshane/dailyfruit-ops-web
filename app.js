@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-03.6';
+const APP_VERSION = '2026-12-03.7';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -875,20 +875,22 @@ function dateRange(a, b) { return a === b ? niceDate(a) : `${niceDate(a)} – ${
 async function viewCustomers(main) {
   const today = isoToday(), in30 = addDays(today, 30);
   const bid = state.branchId;
-  const [cos, lines, locs, people, closed] = await Promise.all([
+  const [cos, lines, locs, people, accts, closed] = await Promise.all([
     qAll(() => sb.from('companies').select('*').eq('branch_id', bid).order('id')),
     qAll(() => sb.from('order_lines_view').select('*').eq('branch_id', bid).order('id')),
     qAll(() => sb.from('locations').select('*').eq('branch_id', bid).order('id')),
     qAll(() => sb.from('contacts').select('*').eq('branch_id', bid).order('id')),
+    qAll(() => sb.from('accounts').select('*').eq('branch_id', bid).order('id')),
     qAll(() => sb.from('closed_days_view').select('*').eq('branch_id', bid).gte('to_date', today).order('id')),
   ]);
   const reload = () => renderTabKeepScroll();
   const isRegular = (r) => r.frequency !== 'once';
   const live = (r) => r.is_current && (isRegular(r) || r.start_date >= today);   // running or still to come
-  // Per company: its locations, lines, weekly trays / value.
-  const C = new Map(cos.map((c) => [c.id, { c, locs: [], lines: [], people: [], closed: [], trays: 0, value: 0 }]));
+  // Per company: its accounts, locations, people, lines, weekly trays / value.
+  const C = new Map(cos.map((c) => [c.id, { c, locs: [], lines: [], people: [], accounts: [], closed: [], trays: 0, value: 0 }]));
   for (const l of locs) if (C.has(l.company_id)) C.get(l.company_id).locs.push(l);
   for (const p of people) if (C.has(p.company_id)) C.get(p.company_id).people.push(p);
+  for (const a of accts) if (C.has(a.company_id)) C.get(a.company_id).accounts.push(a);
   for (const x of closed) if (C.has(x.company_id)) C.get(x.company_id).closed.push(x);
   for (const r of lines) {
     const k = C.get(r.company_id); if (!k) continue;
@@ -903,10 +905,10 @@ async function viewCustomers(main) {
     closed: { label: 'Closed days ahead', sub: 'deliveries skipped', test: (k) => k.closed.length > 0 },
     none: { label: 'No running orders', sub: 'active company, nothing ordered', test: (k) => k.c.active && !k.lines.some(live) },
     noclient: { label: 'Location without a client', sub: 'needs a client', warn: true,
-      test: (k) => k.locs.some((l) => l.active && (!l.contact_id || !k.people.some((p) => p.id === l.contact_id))) },
+      test: (k) => k.locs.some((l) => l.active && !k.accounts.some((a) => a.id === l.account_id)) },
     all: { label: 'All companies', sub: 'incl. inactive', test: () => true },
   };
-  // Which lines / locations a filter is about (opened and marked in the detail).
+  // Which lines a filter is about (opened and marked in the detail).
   const lineHit = {
     starting: (r) => isRegular(r) && r.start_date > today && r.start_date <= in30,
     ending: (r) => isRegular(r) && r.end_date && r.end_date >= today && r.end_date <= in30,
@@ -919,14 +921,13 @@ async function viewCustomers(main) {
   const list = h('div', { class: 'panel' });
   const detail = h('div');
   const textOf = (k) => [k.c.name, ...k.locs.map((l) => `${l.name} ${l.address_line1 || ''} ${l.city || ''}`), ...k.people.map(personName),
-    ...k.lines.filter((r) => r.is_current).map((r) => r.product_name)].join(' | ').toLowerCase();
+    ...k.accounts.map((a) => `${a.name} ${a.reference || ''}`), ...k.lines.filter((r) => r.is_current).map((r) => r.product_name)].join(' | ').toLowerCase();
   const texts = new Map([...C].map(([id, k]) => [id, textOf(k)]));
   const open = (id) => {
     state.companyId = id;
     list.querySelectorAll('tr.sel').forEach((t) => t.classList.remove('sel'));
     const tr = list.querySelector(`tr[data-co="${id}"]`); if (tr) tr.classList.add('sel');
     showCompany(C.get(id), detail, { today, in30, reload, hit: lineHit[state.custFilter], search: state.custSearch.trim().toLowerCase() });
-    if (window.innerWidth <= 900) detail.scrollIntoView({ behavior: 'smooth' });
   };
   const render = () => {
     const f = FILTERS[state.custFilter] || FILTERS.active;
@@ -941,11 +942,15 @@ async function viewCustomers(main) {
     rows.sort(state.custSort === 'value' ? (x, y) => y.value - x.value || x.c.name.localeCompare(y.c.name) : (x, y) => x.c.name.localeCompare(y.c.name));
     list.replaceChildren(h('div', { class: 'pad muted' }, `${rows.length} compan${rows.length === 1 ? 'y' : 'ies'}`),
       rows.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Company'), h('th', { class: 'num' }, 'Trays/wk'), h('th', { class: 'num' }, 'Per week'))),
-        h('tbody', {}, rows.map((k) => h('tr', { class: 'click' + (k.c.id === state.companyId ? ' sel' : ''), 'data-co': k.c.id, onclick: () => open(k.c.id) },
+        h('tbody', {}, rows.map((k) => {
+          const nl = k.locs.filter((l) => l.active).length;
+          return h('tr', { class: 'click' + (k.c.id === state.companyId ? ' sel' : ''), 'data-co': k.c.id, onclick: () => {
+            open(k.c.id); if (window.innerWidth <= 900) detail.scrollIntoView({ behavior: 'smooth' }); } },
           h('td', {}, k.c.name, k.c.active ? null : h('span', { class: 'badge' }, 'inactive'), k.closed.length ? h('span', { class: 'badge warn', title: 'closed days ahead' }, 'closed days') : null,
-            h('div', { class: 'muted small' }, `${k.locs.filter((l) => l.active).length} location${k.locs.filter((l) => l.active).length === 1 ? '' : 's'}`)),
+            nl > 1 ? h('div', { class: 'muted small' }, `${nl} locations`) : null),
           h('td', { class: 'num' }, k.trays ? Math.round(k.trays * 10) / 10 : ''),
-          h('td', { class: 'num' }, k.value ? money(k.value) : '')))))
+          h('td', { class: 'num' }, k.value ? money(k.value) : ''));
+        })))
         : h('div', { class: 'empty' }, s ? 'Nothing matches.' : 'No companies here.'));
     if (state.companyId && C.has(state.companyId)) open(state.companyId);
     else if (rows.length === 1) open(rows[0].c.id);
@@ -960,20 +965,25 @@ async function viewCustomers(main) {
   sortSel.addEventListener('change', () => { state.custSort = sortSel.value; render(); });
   main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Customers'), searchIn, sortSel, h('span', { class: 'spacer' }),
     h('button', { onclick: () => newLine(null, reload) }, '+ Order line'),
-    h('button', { class: 'primary', onclick: () => editCompany(null, async (id) => { state.companyId = id; await reload(); }) }, '+ New company')),
+    h('button', { class: 'primary', onclick: () => newCustomer(async (id) => { state.companyId = id; state.custSearch = ''; await reload(); }) }, '+ New customer')),
   tiles, h('div', { class: 'custcols' }, list, detail));
   render();
 }
 
-// One company: details, closed days ahead, then each client -> locations -> each location's order lines.
+// One company. A company with one client and at most one location is shown as ONE card (client, location, orders, with
+// "+ Location" / "+ Client" to grow it); otherwise company -> each client -> its locations -> each location's order lines.
 function showCompany(k, box, o) {
-  const { c, people: contacts } = k;
+  const { c, people: contacts, accounts } = k;
   const { today, reload, hit, search } = o;
   const locations = [...k.locs].sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name));
+  const accs = [...accounts].sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name));
   const person = (pid) => personName(contacts.find((x) => x.id === pid)) || null;
   const live = locations.filter((l) => l.active);
+  const liveAccs = accs.filter((a) => a.active);
   const linesAt = (lid) => k.lines.filter((r) => r.location_id === lid).sort((a, b) => (b.is_current - a.is_current) || a.product_name.localeCompare(b.product_name));
-  const closedFor = (l) => k.closed.filter((x) => x.location_id === l.id || (!x.location_id && (!x.client_id || x.client_id === l.contact_id)));
+  const closedFor = (l) => k.closed.filter((x) => x.location_id === l.id || (!x.location_id && (!x.account_id || x.account_id === l.account_id)));
+  const orphans = locations.filter((l) => !accs.some((a) => a.id === l.account_id));
+  const simple = liveAccs.length <= 1 && accs.length <= 1 && live.length <= 1 && locations.length <= 1 && !orphans.length;
   const dayStrip = (r) => h('div', { class: 'wk' }, WEEKDAYS.map(([d, lab]) => {
     const on = r.frequency === 'once' ? (new Date(r.start_date + 'T12:00:00Z').getUTCDay() || 7) === d : (r.weekdays || []).includes(d);
     return h('span', { class: 'wd' + (on ? ' on' : ''), title: lab }, h('small', {}, lab.slice(0, 2)), on ? r.quantity : '·');
@@ -985,70 +995,111 @@ function showCompany(k, box, o) {
       r.start_date > today && r.frequency !== 'once' ? h('span', { class: 'badge green' }, 'starts ' + niceDate(r.start_date)) : null)),
     dayStrip(r),
     h('div', { class: 'num val hide-sm' }, linePerWeek(r) ? money(lineWeekVal(r)) + '/wk' : money(r.quantity * Number(r.product_price || 0))));
-  const locBlock = (l) => {
+  const editLoc = (l) => editLocation(c, l, accs, contacts, reload);
+  const closeLoc = (l) => closeDaysDialog({ company: c, location: l, locIds: [l.id], label: `${l.name} (${c.name})` }, reload);
+  // A location's own parts: delivery contact / notes, its order lines, ended lines, buttons.
+  const locInside = (l, extraBtns) => {
     const ls = linesAt(l.id);
     const running = ls.filter((r) => r.is_current), ended = ls.filter((r) => !r.is_current);
-    const reg = running.filter((r) => r.frequency !== 'once' && r.start_date <= today);
+    return h('div', { class: 'locbody' },
+      l.delivery_contact_id || l.delivery_notes ? h('div', { class: 'muted small locinfo' },
+        l.delivery_contact_id ? ['Delivery contact: ', h('b', {}, person(l.delivery_contact_id))] : null,
+        l.delivery_contact_id && l.delivery_notes ? ' · ' : null, l.delivery_notes ? 'Notes: ' + l.delivery_notes : null) : null,
+      running.length ? running.map(lineRow) : h('div', { class: 'muted small locinfo' }, 'No running orders.'),
+      ended.length ? h('details', { class: 'endedlines' }, h('summary', {}, `Ended order lines (${ended.length})`), ended.map(lineRow)) : null,
+      h('div', { class: 'btns locbtns' },
+        l.active ? h('button', { class: 'primary', onclick: () => newLine({ id: l.id, label: `${c.name} — ${l.name}` }, reload) }, '+ Order line') : null,
+        l.active ? h('button', { onclick: () => closeLoc(l) }, '🚫 Closed day') : null,
+        h('button', { onclick: () => editLoc(l) }, 'Edit location'), extraBtns || null));
+  };
+  const locSummary = (l) => {
+    const ls = linesAt(l.id);
+    const reg = ls.filter((r) => r.is_current && r.frequency !== 'once' && r.start_date <= today);
     const days = new Set(reg.flatMap((r) => r.weekdays || []));
     const trays = reg.reduce((s2, r) => s2 + linePerWeek(r) * r.quantity, 0);
     const cl = closedFor(l);
-    const label = `${c.name} — ${l.name}`;
+    return [h('div', { class: 'grow' }, h('div', {}, h('span', { class: 'kind k-lo' }, 'Location'), h('b', {}, l.name),
+      l.active ? null : h('span', { class: 'badge' }, 'inactive')),
+    h('div', { class: 'muted small' }, [l.address_line1, l.address_line2, l.city].filter(Boolean).join(', '))),
+    cl.length ? h('span', { class: 'badge warn' }, 'closed ' + dateRange(cl[0].from_date, cl[0].to_date)) : null,
+    days.size ? h('span', { class: 'chip-s' }, daysRun(days)) : null,
+    trays ? h('span', { class: 'chip-s strong' }, `${Math.round(trays * 10) / 10} tray${trays === 1 ? '' : 's'}/wk`) : ls.some((r) => r.is_current) ? null : h('span', { class: 'muted small' }, 'no orders')];
+  };
+  const locBlock = (l) => {
+    const ls = linesAt(l.id);
     const isOpen = state.openLocs.has(l.id) || live.length <= 3 || (hit && ls.some(hit)) ||
       (search && `${l.name} ${l.address_line1 || ''} ${l.city || ''} ${ls.map((r) => r.product_name).join(' ')}`.toLowerCase().includes(search));
-    const d = h('details', { class: 'locd' + (l.active ? '' : ' off'), open: !!isOpen, 'data-loc': l.id },
-      h('summary', {}, h('div', { class: 'grow' }, h('div', {}, h('span', { class: 'kind k-lo' }, 'Location'), h('b', {}, l.name),
-        l.active ? null : h('span', { class: 'badge' }, 'inactive')),
-        h('div', { class: 'muted small' }, [l.address_line1, l.city].filter(Boolean).join(', '))),
-        cl.length ? h('span', { class: 'badge warn' }, 'closed ' + dateRange(cl[0].from_date, cl[0].to_date)) : null,
-        days.size ? h('span', { class: 'chip-s' }, daysRun(days)) : null,
-        trays ? h('span', { class: 'chip-s strong' }, `${Math.round(trays * 10) / 10} tray${trays === 1 ? '' : 's'}/wk`) : running.length ? null : h('span', { class: 'muted small' }, 'no orders')),
-      h('div', { class: 'locbody' },
-        l.delivery_contact_id || l.delivery_notes ? h('div', { class: 'muted small locinfo' },
-          l.delivery_contact_id ? ['Delivery contact: ', h('b', {}, person(l.delivery_contact_id))] : null,
-          l.delivery_contact_id && l.delivery_notes ? ' · ' : null, l.delivery_notes ? 'Notes: ' + l.delivery_notes : null) : null,
-        running.length ? running.map(lineRow) : h('div', { class: 'muted small locinfo' }, 'No running orders.'),
-        ended.length ? h('details', { class: 'endedlines' }, h('summary', {}, `Ended order lines (${ended.length})`), ended.map(lineRow)) : null,
-        h('div', { class: 'btns locbtns' },
-          l.active ? h('button', { class: 'primary', onclick: () => newLine({ id: l.id, label }, reload) }, '+ Order line') : null,
-          l.active ? h('button', { onclick: () => closeDaysDialog({ company: c, location: l, locIds: [l.id], label: `${l.name} (${c.name})` }, reload) }, '🚫 Closed day') : null,
-          h('button', { onclick: () => editLocation(c, l, contacts, reload) }, 'Edit location'))));
+    const d = h('details', { class: 'locd' + (l.active ? '' : ' off'), open: !!isOpen, 'data-loc': l.id }, h('summary', {}, locSummary(l)), locInside(l));
     d.addEventListener('toggle', () => { if (d.open) state.openLocs.add(l.id); else state.openLocs.delete(l.id); });
     return d;
   };
-  const isClient = (p) => locations.some((l) => l.contact_id === p.id) || !locations.some((l) => l.delivery_contact_id === p.id);
-  const clients = contacts.filter(isClient).sort((a, b) => (b.active - a.active) || personName(a).localeCompare(personName(b)));
-  const others = contacts.filter((p) => !isClient(p));
-  const invoicesOf = (p) => { const n = live.filter((l) => l.contact_id === p.id).length; return n ? (p.invoice_per_location ? n : 1) : 0; };
-  const clientBlock = (p) => {
-    const mine = locations.filter((l) => l.contact_id === p.id);
+  // The client account's head: name, person, where invoices go, reference, invoice split.
+  const accHead = (a, btns) => {
+    const n = live.filter((l) => l.account_id === a.id).length;
+    const who = person(a.contact_id);
+    return h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('span', { class: 'kind k-cl' }, 'Client'), h('b', {}, a.name),
+      a.active ? null : h('span', { class: 'badge' }, 'inactive'),
+      h('div', { class: 'muted small' }, [who && who !== a.name ? 'for ' + who : null, a.invoice_email ? '🧾 ' + a.invoice_email : 'no invoice e-mail yet',
+        a.reference ? 'ref ' + a.reference : null].filter(Boolean).join(' · ')),
+      n > 1 ? h('div', { class: 'invline' }, '🧾 ', h('b', {}, a.invoice_per_location ? `${n} invoices a month, one per location` : '1 invoice a month'),
+        a.invoice_per_location ? '' : `, ${n} locations as line items`) : null),
+    h('div', { class: 'btns' }, btns));
+  };
+  const accBlock = (a) => {
+    const mine = locations.filter((l) => l.account_id === a.id);
     const n = mine.filter((l) => l.active).length;
-    const invLine = n ? h('div', { class: 'invline' }, '🧾 ', h('b', {}, p.invoice_per_location && n > 1 ? `${n} invoices a month, one per location` : '1 invoice a month'),
-      p.invoice_per_location || n < 2 ? '' : `, ${n} locations as line items`) : null;
-    return h('div', { class: 'client', 'data-client': p.id },
-      h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('span', { class: 'kind k-cl' }, 'Client'), h('b', {}, personName(p)),
-        p.active ? null : h('span', { class: 'badge' }, 'inactive'),
-        h('div', { class: 'muted small' }, [p.email, p.phone].filter(Boolean).join(' · ') || 'no e-mail or phone'), invLine),
-      h('div', { class: 'btns' }, h('button', { onclick: () => editLocation(c, { contact_id: p.id }, contacts, reload) }, '+ Location'),
-        n ? h('button', { onclick: () => closeDaysDialog({ company: c, client: p, locIds: mine.filter((l) => l.active).map((l) => l.id),
-          label: `${personName(p)}'s ${n === 1 ? 'location' : n + ' locations'} (${c.name})` }, reload) }, '🚫 Closed day') : null,
-        h('button', { onclick: () => editContact(c, p, reload) }, 'Edit client'))),
+    return h('div', { class: 'client', 'data-client': a.id },
+      accHead(a, [h('button', { onclick: () => editLoc({ account_id: a.id, name: '', address_line1: '' }) }, '+ Location'),
+        n ? h('button', { onclick: () => closeDaysDialog({ company: c, account: a, locIds: mine.filter((l) => l.active).map((l) => l.id),
+          label: `${a.name}'s ${n === 1 ? 'location' : n + ' locations'} (${c.name})` }, reload) }, '🚫 Closed day') : null,
+        h('button', { onclick: () => editAccount(c, a, contacts, reload) }, 'Edit client')]),
       mine.length ? mine.map(locBlock) : h('div', { class: 'muted small locinfo' }, 'No locations yet.'));
   };
-  const orphans = locations.filter((l) => !l.contact_id || !contacts.some((p) => p.id === l.contact_id));
-  const totalInv = clients.reduce((s2, p) => s2 + invoicesOf(p), 0) + (orphans.some((l) => l.active) ? 1 : 0);
+  const totalInv = liveAccs.reduce((s2, a) => { const n = live.filter((l) => l.account_id === a.id).length; return s2 + (n ? (a.invoice_per_location ? n : 1) : 0); }, 0);
   const closedPanel = k.closed.length ? h('div', { class: 'panel closedp' }, h('div', { class: 'head' }, '🚫 Closed days ahead',
     h('span', { class: 'muted' }, 'deliveries on these days are skipped')),
   k.closed.map((x) => h('div', { class: 'locrow' }, h('div', { class: 'grow' }, h('b', {}, dateRange(x.from_date, x.to_date)), ' · ',
-    x.location_id ? `location ${x.location_name}` : x.client_id ? `all of ${x.client_name}'s locations` : 'the whole company',
+    x.location_id ? `location ${x.location_name}` : x.account_id && !simple ? `client ${x.account_name}` : 'the whole customer',
     x.reason ? h('span', { class: 'muted' }, ' · ' + x.reason) : null,
     h('div', { class: 'muted small' }, `${x.deliveries} deliver${x.deliveries === 1 ? 'y' : 'ies'} skipped (${money(x.value)}) so far`)),
   h('div', { class: 'btns' }, h('button', { onclick: async () => {
     if (!confirm(`Undo this closed day? The skipped deliveries on ${dateRange(x.from_date, x.to_date)} go back on the schedule.`)) return;
     try { const n = await q(sb.rpc('reopen_days', { p_id: x.id })); toast(`${n} deliver${n === 1 ? 'y' : 'ies'} back on the schedule`); await reload(); } catch (err) { fail(err); }
-  } }, 'Undo')))) ) : null;
+  } }, 'Undo'))))) : null;
+  const peoplePanel = h('details', { class: 'others' }, h('summary', {}, `People (${contacts.length}): client contacts and delivery contacts`),
+    contacts.map((p) => h('div', { class: 'locrow' }, h('div', { class: 'grow' }, personName(p), p.active ? null : h('span', { class: 'badge' }, 'inactive'),
+      h('div', { class: 'muted small' }, [p.email, p.phone].filter(Boolean).join(' · ') || 'no e-mail or phone',
+        (() => { const roles = [...accs.filter((a) => a.contact_id === p.id).map((a) => 'client ' + a.name), ...locations.filter((l) => l.delivery_contact_id === p.id).map((l) => 'on site at ' + l.name)];
+          return roles.length ? ' · ' + roles.join(', ') : ''; })())),
+    h('div', { class: 'btns' }, h('button', { onclick: () => editPerson(c, p, reload) }, 'Edit')))),
+    h('div', { class: 'locrow' }, h('button', { onclick: () => editPerson(c, null, reload) }, '+ Person')));
+  let body;
+  if (simple) {
+    // One client, one location: one card. The location stays visible; more locations or clients are an option.
+    const a = accs[0], l = locations[0];
+    body = h('div', { class: 'panel simplecard' }, h('div', { class: 'head' }, 'Client, location & orders'),
+      a ? accHead(a, [h('button', { onclick: () => editAccount(c, a, contacts, reload) }, 'Edit client')])
+        : h('div', { class: 'locinfo' }, h('button', { class: 'primary', onclick: () => editAccount(c, null, contacts, reload) }, '+ Client')),
+      l ? h('div', { class: 'simpleloc' }, h('div', { class: 'simplehead' }, locSummary(l)), locInside(l))
+        : a ? h('div', { class: 'locinfo' }, h('button', { class: 'primary', onclick: () => editLoc({ account_id: a.id, name: c.name, address_line1: '' }) }, '+ Location')) : null,
+      a && l ? h('div', { class: 'growbar' }, h('span', { class: 'muted small' }, 'More delivery places or separately invoiced people?'),
+        h('button', { onclick: () => editLoc({ account_id: a.id, name: '', address_line1: '' }) }, '+ Add a location'),
+        h('button', { onclick: () => editAccount(c, null, contacts, reload) }, '+ Add a client')) : null,
+      peoplePanel);
+  } else {
+    body = h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Clients, locations & orders',
+      h('span', { class: 'muted' }, `${accs.length} client${accs.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'}`),
+      h('span', { class: 'spacer', style: 'flex:1' }), h('button', { class: 'primary', onclick: () => editAccount(c, null, contacts, reload) }, '+ Client')),
+    h('div', { class: 'tabbar' }, h('span', { class: 'muted small' }, h('span', { class: 'kind k-co' }, 'Company'), '→ ', h('span', { class: 'kind k-cl' }, 'Client'), '→ ',
+      h('span', { class: 'kind k-lo' }, 'Location'), '→ order lines. A client is who gets the invoices and statement (a person or a cost centre); a location is one of its delivery places. Tap a location to open its orders.')),
+    orphans.length ? h('div', { class: 'client' }, h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('b', { class: 'warntext' }, 'Locations without a client'),
+      h('div', { class: 'muted small' }, 'Every location must belong to a client: Edit location and choose its client.'))), orphans.map(locBlock)) : null,
+    accs.length ? accs.map(accBlock) : h('div', { class: 'empty' }, 'No clients yet.'),
+    peoplePanel);
+  }
   box.replaceChildren(h('div', { class: 'detail' },
     h('div', { class: 'panel co-panel' }, h('div', { class: 'head' }, h('span', { class: 'kind k-co' }, 'Company'), c.name, h('span', { class: 'spacer', style: 'flex:1' }),
-      live.length ? h('button', { onclick: () => closeDaysDialog({ company: c, locIds: live.map((l) => l.id), label: `all of ${c.name}` }, reload) }, '🚫 Closed day') : null,
+      live.length > 1 ? h('button', { onclick: () => closeDaysDialog({ company: c, locIds: live.map((l) => l.id), label: `all of ${c.name}` }, reload) }, '🚫 Closed day') : null,
       h('button', { onclick: () => editCompany(c, reload) }, 'Edit company')),
     h('div', { style: 'padding:12px 14px;display:grid;gap:4px' },
       h('div', {}, h('span', { class: 'muted' }, 'Orders: '), k.trays ? `${Math.round(k.trays * 10) / 10} trays a week, ${money(k.value)} a week` : 'nothing running'),
@@ -1056,19 +1107,7 @@ function showCompany(k, box, o) {
       h('div', {}, h('span', { class: 'muted' }, 'VAT: '), c.vat_treatment === 'registered' ? `registered (${c.vat_number || 'no number'})` : 'not registered'),
       h('div', {}, h('span', { class: 'muted' }, 'Billing address: '), [c.billing_line1, c.billing_city, c.billing_postcode].filter(Boolean).join(', ') || '—'),
       c.accounting_ref ? h('div', { class: 'muted' }, 'Accounting ID: ' + c.accounting_ref) : null)),
-    closedPanel,
-    h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Clients, locations & orders',
-      h('span', { class: 'muted' }, `${clients.length} client${clients.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'}`),
-      h('span', { class: 'spacer', style: 'flex:1' }), h('button', { class: 'primary', onclick: () => editContact(c, null, reload) }, '+ Client')),
-    h('div', { class: 'tabbar' }, h('span', { class: 'muted small' }, h('span', { class: 'kind k-co' }, 'Company'), '→ ', h('span', { class: 'kind k-cl' }, 'Client'), '→ ',
-      h('span', { class: 'kind k-lo' }, 'Location'), '→ order lines. Each client gets their own invoices and statement; a location is a delivery place of that client. Tap a location to open its orders.')),
-    orphans.length ? h('div', { class: 'client' }, h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('b', { class: 'warntext' }, 'Locations without a client'),
-      h('div', { class: 'muted small' }, 'Every location must belong to a client: open each one, Edit location and choose its client.'))), orphans.map(locBlock)) : null,
-    clients.length ? clients.map(clientBlock) : h('div', { class: 'empty' }, 'No clients yet.'),
-    others.length ? h('details', { class: 'others' }, h('summary', {}, `Other contacts (${others.length}): delivery contacts at locations`),
-      others.map((p) => h('div', { class: 'locrow' }, h('div', { class: 'grow' }, personName(p), h('div', { class: 'muted small' },
-        [p.email, p.phone].filter(Boolean).join(' · '), ' · at ', locations.filter((l) => l.delivery_contact_id === p.id).map((l) => l.name).join(', '))),
-      h('div', { class: 'btns' }, h('button', { onclick: () => editContact(c, p, reload) }, 'Edit'))))) : null)));
+    closedPanel, body));
 }
 
 // Closed day(s): skip every scheduled delivery of a company, one client's locations or one location for some days.
@@ -1103,76 +1142,153 @@ function closeDaysDialog(scope, after) {
   [{ label: 'Cancel' }, { label: 'Skip these days', class: 'primary', run: async () => {
     if (!from.value || !to.value) throw new Error('Choose the days');
     if (to.value < from.value) throw new Error('The last day is before the first day');
-    const r = await q(sb.rpc('close_days', { p_company_id: scope.company.id, p_client_id: scope.client ? scope.client.id : null,
+    const r = await q(sb.rpc('close_days', { p_company_id: scope.company.id, p_account_id: scope.account ? scope.account.id : null,
       p_location_id: scope.location ? scope.location.id : null, p_from: from.value, p_to: to.value, p_reason: reason.value.trim() || null }));
     toast(`Closed: ${r.skipped} deliver${r.skipped === 1 ? 'y' : 'ies'} skipped`); await after();
   } }]);
 }
 
+// New customer in one go: the company, its client (by default named after the company) and its first location.
+function newCustomer(after) {
+  const name = h('input', { required: true });
+  const vat = h('select', {}, h('option', { value: 'not_registered' }, 'Not VAT registered'), h('option', { value: 'registered' }, 'VAT registered'));
+  const vatNo = h('input');
+  const first = h('input'), last = h('input'), email = h('input', { type: 'email' }), phone = h('input');
+  const locName = h('input', { placeholder: 'e.g. Head office (empty = the company name)' });
+  const a1 = h('input'), city = h('input'), pc = h('input');
+  dialog('New customer', h('div', { style: 'display:grid;gap:10px' },
+    field('Company name', name), h('div', { class: 'grid2' }, field('VAT', vat), field('VAT number', vatNo)),
+    h('div', { class: 'formsec' }, h('span', { class: 'kind k-cl' }, 'Client'), 'who gets the invoices: the company itself, or a person'),
+    h('div', { class: 'grid2' }, field('First name (optional)', first), field('Last name', last)),
+    h('div', { class: 'grid2' }, field('E-mail for invoices and statements', email), field('Phone', phone)),
+    h('div', { class: 'formsec' }, h('span', { class: 'kind k-lo' }, 'Location'), 'where we deliver'),
+    field('Location name', locName), field('Delivery address', a1), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
+    h('div', { class: 'muted small' }, 'More locations or separately invoiced clients can be added afterwards.')),
+  [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
+    const n = name.value.trim();
+    if (!n) throw new Error('Company name is required');
+    if (!a1.value.trim()) throw new Error('The delivery address is required');
+    const bid = state.branchId;
+    const co = await q(sb.from('companies').insert({ branch_id: bid, name: n, vat_treatment: vat.value,
+      vat_number: vat.value === 'registered' ? (vatNo.value.trim() || null) : null }).select('*').single());
+    let contactId = null;
+    if (first.value.trim()) {
+      const p = await q(sb.from('contacts').insert({ branch_id: bid, company_id: co.id, first_name: first.value.trim(), last_name: last.value.trim() || null,
+        email: email.value.trim() || null, phone: phone.value.trim() || null }).select('id').single());
+      contactId = p.id;
+    }
+    const accName = first.value.trim() ? `${first.value.trim()} ${last.value.trim()}`.trim() : n;
+    const acc = await q(sb.from('accounts').insert({ branch_id: bid, company_id: co.id, name: accName, contact_id: contactId,
+      invoice_email: email.value.trim() || null }).select('id').single());
+    await q(sb.from('locations').insert({ branch_id: bid, company_id: co.id, account_id: acc.id, name: locName.value.trim() || n,
+      address_line1: a1.value.trim(), city: city.value.trim() || null, postcode: pc.value.trim() || null }));
+    toast('Customer saved: add their order on the location'); await after(co.id);
+  } }]);
+}
+
 function editCompany(c, after) {
-  c = c || { name: '', invoicing: 'monthly', vat_treatment: 'not_registered', active: true };
   const name = h('input', { value: c.name, required: true });
   const inv = h('select', {}, h('option', { value: 'monthly', selected: c.invoicing === 'monthly' }, 'Monthly'), h('option', { value: 'manual', selected: c.invoicing === 'manual' }, 'By hand'));
   const vat = h('select', {}, h('option', { value: 'not_registered', selected: c.vat_treatment !== 'registered' }, 'Not VAT registered'), h('option', { value: 'registered', selected: c.vat_treatment === 'registered' }, 'VAT registered'));
   const vatNo = h('input', { value: c.vat_number || '' });
   const l1 = h('input', { value: c.billing_line1 || '' }), city = h('input', { value: c.billing_city || '' }), pc = h('input', { value: c.billing_postcode || '' });
   const active = h('input', { type: 'checkbox', checked: c.active });
-  dialog(c.id ? 'Edit company' : 'New company', h('div', { style: 'display:grid;gap:10px' }, field('Name', name),
+  dialog('Edit company', h('div', { style: 'display:grid;gap:10px' }, field('Name', name),
     h('div', { class: 'grid2' }, field('Invoicing', inv), field('VAT', vat)), field('VAT number', vatNo),
-    field('Billing address', l1), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
+    field('Billing address (on the invoices)', l1), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
     h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim()) throw new Error('Name is required');
-    const row = { name: name.value.trim(), invoicing: inv.value, vat_treatment: vat.value,
+    await q(sb.from('companies').update({ name: name.value.trim(), invoicing: inv.value, vat_treatment: vat.value,
       vat_number: vat.value === 'registered' ? (vatNo.value.trim() || null) : null,
-      billing_line1: l1.value.trim() || null, billing_city: city.value.trim() || null, billing_postcode: pc.value.trim() || null, active: active.checked };
-    const saved = c.id ? await q(sb.from('companies').update(row).eq('id', c.id).select('id').single())
-      : await q(sb.from('companies').insert({ ...row, branch_id: state.branchId }).select('id').single());
-    toast('Saved'); await after(saved.id);
+      billing_line1: l1.value.trim() || null, billing_city: city.value.trim() || null, billing_postcode: pc.value.trim() || null, active: active.checked }).eq('id', c.id));
+    toast('Saved'); await after(c.id);
   } }]);
 }
 
-function editContact(company, p, after) {
+// A client = a billing account: name (a person or a cost centre), the person it is for, where invoices and statements go,
+// a reference for the invoice, one invoice or one per location.
+function editAccount(company, a, contacts, after) {
+  a = a || { name: '', active: true, invoice_per_location: false };
+  const name = h('input', { value: a.name, placeholder: 'e.g. Susan Paul, or CC 1279' });
+  const people = contacts.filter((p) => p.active || p.id === a.contact_id);
+  const who = h('select', {}, h('option', { value: '' }, '— nobody / the company —'), people.map((p) => h('option', { value: p.id, selected: p.id === a.contact_id }, personName(p))),
+    h('option', { value: 'new' }, '+ New person…'));
+  const nf = h('input', { placeholder: 'First name' }), nl = h('input', { placeholder: 'Last name' }), ne = h('input', { type: 'email', placeholder: 'E-mail' }), np = h('input', { placeholder: 'Phone' });
+  const newBox = h('div', { class: 'grid2', style: 'display:none' }, nf, nl, ne, np);
+  const email = h('input', { value: a.invoice_email || '', placeholder: 'several: separate with commas' });
+  const ref = h('input', { value: a.reference || '', placeholder: 'cost centre / PO number (optional)' });
+  const split = h('select', {}, h('option', { value: 'one', selected: !a.invoice_per_location }, 'One invoice a month, each location as line items'),
+    h('option', { value: 'per', selected: !!a.invoice_per_location }, 'One invoice per location'));
+  const active = h('input', { type: 'checkbox', checked: a.active });
+  who.addEventListener('change', () => {
+    newBox.style.display = who.value === 'new' ? '' : 'none';
+    const p = people.find((x) => String(x.id) === who.value);
+    if (p && !name.value.trim()) name.value = personName(p);
+    if (p && p.email && !email.value.trim()) email.value = p.email;
+  });
+  dialog(a.id ? 'Edit client' : 'New client', h('div', { style: 'display:grid;gap:10px' },
+    h('div', { class: 'muted small' }, `A client of ${company.name} gets their own invoices and statement.`),
+    field('Person it is for', who), newBox, field('Client name (on the invoice and statement)', name),
+    h('div', { class: 'grid2' }, field('Invoices and statements e-mailed to', email), field('Reference on the invoice', ref)),
+    field('Invoices', split), h('label', { class: 'muted' }, active, ' active')),
+  [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
+    let contactId = who.value && who.value !== 'new' ? Number(who.value) : null;
+    if (who.value === 'new') {
+      if (!nf.value.trim()) throw new Error('Type the new person\'s first name');
+      const p = await q(sb.from('contacts').insert({ branch_id: company.branch_id, company_id: company.id, first_name: nf.value.trim(),
+        last_name: nl.value.trim() || null, email: ne.value.trim() || null, phone: np.value.trim() || null }).select('id').single());
+      contactId = p.id;
+      if (!name.value.trim()) name.value = `${nf.value.trim()} ${nl.value.trim()}`.trim();
+      if (!email.value.trim() && ne.value.trim()) email.value = ne.value.trim();
+    }
+    if (!name.value.trim()) throw new Error('Give the client a name');
+    const row = { name: name.value.trim(), contact_id: contactId, invoice_email: email.value.trim() || null, reference: ref.value.trim() || null,
+      invoice_per_location: split.value === 'per', active: active.checked };
+    if (a.id) await q(sb.from('accounts').update(row).eq('id', a.id));
+    else await q(sb.from('accounts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
+    toast('Saved'); await after();
+  } }]);
+}
+
+// A person: a client's contact or the person on site at a location.
+function editPerson(company, p, after) {
   p = p || { first_name: '', active: true };
   const first = h('input', { value: p.first_name }), last = h('input', { value: p.last_name || '' });
   const email = h('input', { type: 'email', value: p.email || '' }), phone = h('input', { value: p.phone || '' });
   const active = h('input', { type: 'checkbox', checked: p.active });
-  const split = h('select', {}, h('option', { value: 'one', selected: !p.invoice_per_location }, 'One invoice a month, each location as line items'),
-    h('option', { value: 'per', selected: !!p.invoice_per_location }, 'One invoice per location'));
-  dialog(p.id ? 'Edit client' : 'New client', h('div', { style: 'display:grid;gap:10px' },
+  dialog(p.id ? 'Edit person' : 'New person', h('div', { style: 'display:grid;gap:10px' },
     h('div', { class: 'grid2' }, field('First name', first), field('Last name', last)), h('div', { class: 'grid2' }, field('E-mail', email), field('Phone', phone)),
-    field('Invoices', split), h('label', { class: 'muted' }, active, ' active')),
+    h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!first.value.trim()) throw new Error('First name is required');
-    const row = { first_name: first.value.trim(), last_name: last.value.trim() || null, email: email.value.trim() || null, phone: phone.value.trim() || null,
-      active: active.checked, invoice_per_location: split.value === 'per' };
+    const row = { first_name: first.value.trim(), last_name: last.value.trim() || null, email: email.value.trim() || null, phone: phone.value.trim() || null, active: active.checked };
     if (p.id) await q(sb.from('contacts').update(row).eq('id', p.id));
     else await q(sb.from('contacts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
     toast('Saved'); await after();
   } }]);
 }
 
-function editLocation(company, l, contacts, after) {
+function editLocation(company, l, accounts, contacts, after) {
   l = { name: '', address_line1: '', active: true, ...(l || {}) };
   const name = h('input', { value: l.name }), a1 = h('input', { value: l.address_line1 }), a2 = h('input', { value: l.address_line2 || '' });
   const city = h('input', { value: l.city || '' }), pc = h('input', { value: l.postcode || '' }), notes = h('textarea', { rows: 2 }, l.delivery_notes || '');
-  const people = contacts.filter((c) => c.active || c.id === l.contact_id || c.id === l.delivery_contact_id);
-  const label = (c) => `${c.first_name} ${c.last_name || ''}`.trim();
-  const contact = h('select', {}, h('option', { value: '' }, '— choose —'), people.map((c) => h('option', { value: c.id, selected: c.id === l.contact_id }, label(c))));
-  const deliv = h('select', {}, h('option', { value: '' }, '— same as the client / none —'), people.map((c) => h('option', { value: c.id, selected: c.id === l.delivery_contact_id }, label(c))));
+  const accs = accounts.filter((a) => a.active || a.id === l.account_id);
+  const acc = h('select', {}, accs.length === 1 ? null : h('option', { value: '' }, '— choose —'),
+    accs.map((a) => h('option', { value: a.id, selected: a.id === l.account_id || accs.length === 1 }, a.name)));
+  const people = contacts.filter((c) => c.active || c.id === l.delivery_contact_id);
+  const deliv = h('select', {}, h('option', { value: '' }, '— the client\'s contact / none —'), people.map((c) => h('option', { value: c.id, selected: c.id === l.delivery_contact_id }, personName(c))));
   const active = h('input', { type: 'checkbox', checked: l.active });
   dialog(l.id ? 'Edit location' : 'New location', h('div', { style: 'display:grid;gap:10px' }, field('Name (e.g. "Building A")', name),
     field('Address', a1), field('Address line 2', a2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
-    h('div', { class: 'grid2' }, field('Client (invoiced for this location)', contact), field('Delivery contact (person on site, optional)', deliv)),
+    h('div', { class: 'grid2' }, field('Client (invoiced for this location)', acc), field('Person on site (optional)', deliv)),
     field('Delivery notes', notes), h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim() || !a1.value.trim()) throw new Error('Name and address are required');
-    if (!contact.value) throw new Error('Choose the client this location belongs to');
-    const clientId = Number(contact.value);
-    const dId = deliv.value ? Number(deliv.value) : null;
+    if (!acc.value) throw new Error('Choose the client this location belongs to');
     const row = { name: name.value.trim(), address_line1: a1.value.trim(), address_line2: a2.value.trim() || null, city: city.value.trim() || null,
-      postcode: pc.value.trim() || null, delivery_notes: notes.value.trim() || null, contact_id: clientId,
-      delivery_contact_id: dId && dId !== clientId ? dId : null, active: active.checked };
+      postcode: pc.value.trim() || null, delivery_notes: notes.value.trim() || null, account_id: Number(acc.value),
+      delivery_contact_id: deliv.value ? Number(deliv.value) : null, active: active.checked };
     if (l.id) await q(sb.from('locations').update(row).eq('id', l.id));
     else await q(sb.from('locations').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
     toast('Saved'); await after();
