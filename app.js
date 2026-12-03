@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-03.11';
+const APP_VERSION = '2026-12-03.12';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1117,7 +1117,8 @@ function showCompany(k, box, o) {
       h('div', {}, h('span', { class: 'muted' }, 'Orders: '), k.trays ? `${Math.round(k.trays * 10) / 10} trays a week, ${money(k.value)} a week` : 'nothing running'),
       h('div', {}, h('span', { class: 'muted' }, 'Invoicing: '), c.invoicing === 'manual' ? 'by hand' : 'monthly', ` · ${totalInv} invoice${totalInv === 1 ? '' : 's'} a month`),
       h('div', {}, h('span', { class: 'muted' }, 'VAT: '), c.vat_treatment === 'registered' ? `registered (${c.vat_number || 'no number'})` : 'not registered'),
-      h('div', {}, h('span', { class: 'muted' }, 'Billing address: '), [c.billing_line1, c.billing_city, c.billing_postcode].filter(Boolean).join(', ') || '—'),
+      h('div', {}, h('span', { class: 'muted' }, 'Address (invoices): '), [c.billing_line1, c.billing_line2, c.billing_city, c.billing_postcode].filter(Boolean).join(', ')
+        || h('span', { class: 'warntext' }, 'none yet: Edit company')),
       c.accounting_ref ? h('div', { class: 'muted' }, 'Accounting ID: ' + c.accounting_ref) : null)),
     closedPanel, body));
 }
@@ -1268,23 +1269,35 @@ function newCustomer(after) {
   const vat = h('select', {}, h('option', { value: 'not_registered' }, 'Not VAT registered'), h('option', { value: 'registered' }, 'VAT registered'));
   const vatNo = h('input');
   const first = h('input'), last = h('input'), email = h('input', { type: 'email' }), phone = h('input');
+  const b1 = h('input'), b2 = h('input'), bcity = h('input'), bpc = h('input');
   const locName = h('input', { placeholder: 'e.g. Head office (empty = the company name)' });
-  const a1 = h('input'), city = h('input'), pc = h('input');
+  const a1 = h('input'), a2 = h('input'), city = h('input'), pc = h('input');
+  const same = h('input', { type: 'checkbox', checked: true });
+  const otherAddr = h('div', { style: 'display:none;gap:10px' },
+    field('Delivery address', a1), field('Address line 2', a2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)));
+  same.addEventListener('change', () => { otherAddr.style.display = same.checked ? 'none' : 'grid'; });
   dialog('New customer', h('div', { style: 'display:grid;gap:10px' },
+    h('div', { class: 'formsec' }, h('span', { class: 'kind k-co' }, 'Company'), 'the business, its address goes on the invoices'),
     field('Company name', name), h('div', { class: 'grid2' }, field('VAT', vat), field('VAT number', vatNo)),
+    field('Address (on the invoices)', b1), field('Address line 2', b2), h('div', { class: 'grid2' }, field('City', bcity), field('Postcode', bpc)),
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-cl' }, 'Client'), 'who gets the invoices: the company itself, or a person'),
     h('div', { class: 'grid2' }, field('First name (optional)', first), field('Last name', last)),
     h('div', { class: 'grid2' }, field('E-mail for invoices and statements', email), field('Phone', phone)),
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-lo' }, 'Location'), 'where we deliver'),
-    field('Location name', locName), field('Delivery address', a1), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
+    field('Location name', locName), h('label', {}, same, ' Deliver to the company address'), otherAddr,
     h('div', { class: 'muted small' }, 'More locations or separately invoiced clients can be added afterwards.')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     const n = name.value.trim();
     if (!n) throw new Error('Company name is required');
-    if (!a1.value.trim()) throw new Error('The delivery address is required');
+    if (!b1.value.trim()) throw new Error('The company address is required (it goes on the invoices)');
+    if (!same.checked && !a1.value.trim()) throw new Error('Type the delivery address, or tick "Deliver to the company address"');
+    const t = (x) => x.value.trim() || null;
+    const addr = same.checked ? { address_line1: b1.value.trim(), address_line2: t(b2), city: t(bcity), postcode: t(bpc) }
+      : { address_line1: a1.value.trim(), address_line2: t(a2), city: t(city), postcode: t(pc) };
     const bid = state.branchId;
     const co = await q(sb.from('companies').insert({ branch_id: bid, name: n, vat_treatment: vat.value,
-      vat_number: vat.value === 'registered' ? (vatNo.value.trim() || null) : null }).select('*').single());
+      vat_number: vat.value === 'registered' ? (vatNo.value.trim() || null) : null,
+      billing_line1: b1.value.trim(), billing_line2: t(b2), billing_city: t(bcity), billing_postcode: t(bpc) }).select('*').single());
     let contactId = null;
     if (first.value.trim()) {
       const p = await q(sb.from('contacts').insert({ branch_id: bid, company_id: co.id, first_name: first.value.trim(), last_name: last.value.trim() || null,
@@ -1294,8 +1307,7 @@ function newCustomer(after) {
     const accName = first.value.trim() ? `${first.value.trim()} ${last.value.trim()}`.trim() : n;
     const acc = await q(sb.from('accounts').insert({ branch_id: bid, company_id: co.id, name: accName, contact_id: contactId,
       invoice_email: email.value.trim() || null }).select('id').single());
-    await q(sb.from('locations').insert({ branch_id: bid, company_id: co.id, account_id: acc.id, name: locName.value.trim() || n,
-      address_line1: a1.value.trim(), city: city.value.trim() || null, postcode: pc.value.trim() || null }));
+    await q(sb.from('locations').insert({ branch_id: bid, company_id: co.id, account_id: acc.id, name: locName.value.trim() || n, ...addr }));
     toast('Customer saved: add their order on the location'); await after(co.id);
   } }]);
 }
@@ -1305,17 +1317,18 @@ function editCompany(c, after) {
   const inv = h('select', {}, h('option', { value: 'monthly', selected: c.invoicing === 'monthly' }, 'Monthly'), h('option', { value: 'manual', selected: c.invoicing === 'manual' }, 'By hand'));
   const vat = h('select', {}, h('option', { value: 'not_registered', selected: c.vat_treatment !== 'registered' }, 'Not VAT registered'), h('option', { value: 'registered', selected: c.vat_treatment === 'registered' }, 'VAT registered'));
   const vatNo = h('input', { value: c.vat_number || '' });
-  const l1 = h('input', { value: c.billing_line1 || '' }), city = h('input', { value: c.billing_city || '' }), pc = h('input', { value: c.billing_postcode || '' });
+  const l1 = h('input', { value: c.billing_line1 || '' }), l2 = h('input', { value: c.billing_line2 || '' });
+  const city = h('input', { value: c.billing_city || '' }), pc = h('input', { value: c.billing_postcode || '' });
   const active = h('input', { type: 'checkbox', checked: c.active });
   dialog('Edit company', h('div', { style: 'display:grid;gap:10px' }, field('Name', name),
     h('div', { class: 'grid2' }, field('Invoicing', inv), field('VAT', vat)), field('VAT number', vatNo),
-    field('Billing address (on the invoices)', l1), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
+    field('Address (on the invoices)', l1), field('Address line 2', l2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
     h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim()) throw new Error('Name is required');
     await q(sb.from('companies').update({ name: name.value.trim(), invoicing: inv.value, vat_treatment: vat.value,
       vat_number: vat.value === 'registered' ? (vatNo.value.trim() || null) : null,
-      billing_line1: l1.value.trim() || null, billing_city: city.value.trim() || null, billing_postcode: pc.value.trim() || null, active: active.checked }).eq('id', c.id));
+      billing_line1: l1.value.trim() || null, billing_line2: l2.value.trim() || null, billing_city: city.value.trim() || null, billing_postcode: pc.value.trim() || null, active: active.checked }).eq('id', c.id));
     toast('Saved'); await after(c.id);
   } }]);
 }
@@ -1394,6 +1407,9 @@ function editLocation(company, l, accounts, contacts, after) {
   const deliv = h('select', {}, h('option', { value: '' }, '— the client\'s contact / none —'), people.map((c) => h('option', { value: c.id, selected: c.id === l.delivery_contact_id }, personName(c))));
   const active = h('input', { type: 'checkbox', checked: l.active });
   dialog(l.id ? 'Edit location' : 'New location', h('div', { style: 'display:grid;gap:10px' }, field('Name (e.g. "Building A")', name),
+    company.billing_line1 ? h('div', {}, h('button', { type: 'button', onclick: () => {
+      a1.value = company.billing_line1 || ''; a2.value = company.billing_line2 || ''; city.value = company.billing_city || ''; pc.value = company.billing_postcode || '';
+    } }, 'Same as the company address'), h('span', { class: 'muted small' }, ' ' + [company.billing_line1, company.billing_city].filter(Boolean).join(', '))) : null,
     field('Address', a1), field('Address line 2', a2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
     h('div', { class: 'grid2' }, field('Client (invoiced for this location)', acc), field('Person on site (optional)', deliv)),
     field('Delivery notes', notes), h('label', { class: 'muted' }, active, ' active')),
