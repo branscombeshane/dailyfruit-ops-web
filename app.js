@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-03.12';
+const APP_VERSION = '2026-12-03.13';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1116,7 +1116,7 @@ function showCompany(k, box, o) {
     h('div', { style: 'padding:12px 14px;display:grid;gap:4px' },
       h('div', {}, h('span', { class: 'muted' }, 'Orders: '), k.trays ? `${Math.round(k.trays * 10) / 10} trays a week, ${money(k.value)} a week` : 'nothing running'),
       h('div', {}, h('span', { class: 'muted' }, 'Invoicing: '), c.invoicing === 'manual' ? 'by hand' : 'monthly', ` · ${totalInv} invoice${totalInv === 1 ? '' : 's'} a month`),
-      h('div', {}, h('span', { class: 'muted' }, 'VAT: '), c.vat_treatment === 'registered' ? `registered (${c.vat_number || 'no number'})` : 'not registered'),
+      c.vat_number ? h('div', {}, h('span', { class: 'muted' }, 'VAT number: '), c.vat_number) : null,
       h('div', {}, h('span', { class: 'muted' }, 'Address (invoices): '), [c.billing_line1, c.billing_line2, c.billing_city, c.billing_postcode].filter(Boolean).join(', ')
         || h('span', { class: 'warntext' }, 'none yet: Edit company')),
       c.accounting_ref ? h('div', { class: 'muted' }, 'Accounting ID: ' + c.accounting_ref) : null)),
@@ -1266,8 +1266,7 @@ function closeDaysDialog(scope, after, startDay) {
 // New customer in one go: the company, its client (by default named after the company) and its first location.
 function newCustomer(after) {
   const name = h('input', { required: true });
-  const vat = h('select', {}, h('option', { value: 'not_registered' }, 'Not VAT registered'), h('option', { value: 'registered' }, 'VAT registered'));
-  const vatNo = h('input');
+  const vatNo = h('input', { placeholder: 'only if they are VAT registered' });
   const first = h('input'), last = h('input'), email = h('input', { type: 'email' }), phone = h('input');
   const b1 = h('input'), b2 = h('input'), bcity = h('input'), bpc = h('input');
   const locName = h('input', { placeholder: 'e.g. Head office (empty = the company name)' });
@@ -1278,7 +1277,7 @@ function newCustomer(after) {
   same.addEventListener('change', () => { otherAddr.style.display = same.checked ? 'none' : 'grid'; });
   dialog('New customer', h('div', { style: 'display:grid;gap:10px' },
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-co' }, 'Company'), 'the business, its address goes on the invoices'),
-    field('Company name', name), h('div', { class: 'grid2' }, field('VAT', vat), field('VAT number', vatNo)),
+    h('div', { class: 'grid2' }, field('Company name', name), field('VAT number (optional)', vatNo)),
     field('Address (on the invoices)', b1), field('Address line 2', b2), h('div', { class: 'grid2' }, field('City', bcity), field('Postcode', bpc)),
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-cl' }, 'Client'), 'who gets the invoices: the company itself, or a person'),
     h('div', { class: 'grid2' }, field('First name (optional)', first), field('Last name', last)),
@@ -1295,8 +1294,8 @@ function newCustomer(after) {
     const addr = same.checked ? { address_line1: b1.value.trim(), address_line2: t(b2), city: t(bcity), postcode: t(bpc) }
       : { address_line1: a1.value.trim(), address_line2: t(a2), city: t(city), postcode: t(pc) };
     const bid = state.branchId;
-    const co = await q(sb.from('companies').insert({ branch_id: bid, name: n, vat_treatment: vat.value,
-      vat_number: vat.value === 'registered' ? (vatNo.value.trim() || null) : null,
+    const co = await q(sb.from('companies').insert({ branch_id: bid, name: n,
+      vat_treatment: vatNo.value.trim() ? 'registered' : 'not_registered', vat_number: vatNo.value.trim() || null,
       billing_line1: b1.value.trim(), billing_line2: t(b2), billing_city: t(bcity), billing_postcode: t(bpc) }).select('*').single());
     let contactId = null;
     if (first.value.trim()) {
@@ -1315,19 +1314,18 @@ function newCustomer(after) {
 function editCompany(c, after) {
   const name = h('input', { value: c.name, required: true });
   const inv = h('select', {}, h('option', { value: 'monthly', selected: c.invoicing === 'monthly' }, 'Monthly'), h('option', { value: 'manual', selected: c.invoicing === 'manual' }, 'By hand'));
-  const vat = h('select', {}, h('option', { value: 'not_registered', selected: c.vat_treatment !== 'registered' }, 'Not VAT registered'), h('option', { value: 'registered', selected: c.vat_treatment === 'registered' }, 'VAT registered'));
-  const vatNo = h('input', { value: c.vat_number || '' });
+  const vatNo = h('input', { value: c.vat_number || '', placeholder: 'only if they are VAT registered' });
   const l1 = h('input', { value: c.billing_line1 || '' }), l2 = h('input', { value: c.billing_line2 || '' });
   const city = h('input', { value: c.billing_city || '' }), pc = h('input', { value: c.billing_postcode || '' });
   const active = h('input', { type: 'checkbox', checked: c.active });
   dialog('Edit company', h('div', { style: 'display:grid;gap:10px' }, field('Name', name),
-    h('div', { class: 'grid2' }, field('Invoicing', inv), field('VAT', vat)), field('VAT number', vatNo),
+    h('div', { class: 'grid2' }, field('Invoicing', inv), field('VAT number (optional)', vatNo)),
     field('Address (on the invoices)', l1), field('Address line 2', l2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
     h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim()) throw new Error('Name is required');
-    await q(sb.from('companies').update({ name: name.value.trim(), invoicing: inv.value, vat_treatment: vat.value,
-      vat_number: vat.value === 'registered' ? (vatNo.value.trim() || null) : null,
+    await q(sb.from('companies').update({ name: name.value.trim(), invoicing: inv.value,
+      vat_treatment: vatNo.value.trim() ? 'registered' : 'not_registered', vat_number: vatNo.value.trim() || null,
       billing_line1: l1.value.trim() || null, billing_line2: l2.value.trim() || null, billing_city: city.value.trim() || null, billing_postcode: pc.value.trim() || null, active: active.checked }).eq('id', c.id));
     toast('Saved'); await after(c.id);
   } }]);
