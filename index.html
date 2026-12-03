@@ -155,6 +155,23 @@
   .co-panel { border-left: 4px solid #1d2420; }
   .client { border-left: 4px solid var(--brand); }
   .client .locrow { border-left: 3px solid #cfe3cf; margin-left: 16px; padding-left: 14px; }
+  .badge.warn { background: #fff3e0; color: var(--warn); }
+  details.locd { border-top: 1px dashed var(--line); margin-left: 16px; border-left: 3px solid #cfe3cf; }
+  details.locd.off { opacity: .6; }
+  details.locd > summary { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 14px; cursor: pointer; list-style: none; }
+  details.locd > summary::-webkit-details-marker { display: none; }
+  details.locd > summary::before { content: '▸'; color: var(--muted); align-self: flex-start; margin-top: 2px; }
+  details.locd[open] > summary::before { content: '▾'; }
+  details.locd > summary .grow { flex: 1; min-width: 180px; }
+  details.locd[open] > summary { background: #fafbfa; }
+  .locbody .oline { padding-left: 34px; }
+  .locinfo { padding: 6px 14px 6px 34px; }
+  .locbtns { padding: 8px 14px 10px 34px; display: flex; gap: 6px; flex-wrap: wrap; }
+  .locbtns button { padding: 3px 10px; }
+  details.endedlines > summary { padding: 6px 14px 6px 34px; cursor: pointer; color: var(--muted); font-size: 12px; }
+  .oline.hit { background: #fff8e8; box-shadow: inset 3px 0 0 var(--brand); }
+  .closedp { border-color: #f0c9a0; }
+  .closedp > .head { background: #fff3e0; }
   details.others > summary { padding: 10px 14px; cursor: pointer; color: var(--muted); border-top: 1px solid var(--line); }
   .custcols { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); gap: 16px; align-items: start; }
   .custcols > .panel:first-child { position: sticky; top: 68px; max-height: calc(100vh - 84px); overflow: auto; }
