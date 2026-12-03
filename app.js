@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-03.1';
+const APP_VERSION = '2026-12-03.2';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -16,8 +16,8 @@ const LINK_TYPE = new URLSearchParams(location.hash.replace(/^#/, '')).get('type
 const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
 const FREQ_LABEL = { once: 'Once off', weekly: 'Weekly', fortnightly: 'Fortnightly' };
 const TABS = [
-  ['home', 'Dashboard'], ['schedule', 'Delivery schedule'], ['stock', 'Stock schedule'], ['orders', 'Orders'], ['customers', 'Customers'],
-  ['products', 'Products'], ['vehicles', 'Vehicles'], ['staff', 'Staff', 'admin'],
+  ['home', 'Dashboard'], ['customers', 'Customers'], ['orders', 'Orders'], ['stock', 'Stock schedule'], ['products', 'Products'],
+  ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['staff', 'Users', 'admin'],
 ];
 
 const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, companyTab: 'clients', stockFrom: null, stockTo: null };
@@ -1250,7 +1250,7 @@ async function viewStaff(main) {
     const boxes = state.branches.map((b) => h('input', { type: 'checkbox', value: b.id, checked: (r.branch_ids || []).includes(b.id) }));
     dialog(r.email, h('div', { style: 'display:grid;gap:10px' }, field('Name', name),
       h('div', { class: 'field' }, 'Branches', h('div', { class: 'days' }, boxes.map((c, i) => h('label', {}, c, state.branches[i].name)))),
-      h('label', { class: 'muted' }, admin, ' admin (can manage staff and delete records)'), h('label', { class: 'muted' }, active, ' active (can sign in to the app)')),
+      h('label', { class: 'muted' }, admin, ' admin (can manage users and delete records)'), h('label', { class: 'muted' }, active, ' active (can sign in to the app)')),
     [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
       if (!name.value.trim()) throw new Error('Name is required');
       await q(sb.rpc('set_staff_access', { p_user_id: r.user_id, p_full_name: name.value.trim(), p_is_admin: admin.checked, p_active: active.checked,
@@ -1258,7 +1258,7 @@ async function viewStaff(main) {
       toast('Saved'); renderTab();
     } }]);
   };
-  main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Staff')),
+  main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Users')),
     h('p', { class: 'note' }, 'To add someone: in Supabase go to Authentication → Users → Invite user and enter their e-mail. They then appear below without access: click them to give them a name and branches.'),
     h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'E-mail'), h('th', {}, 'Branches'), h('th', {}, 'Last signed in'))),
       h('tbody', {}, rows.map((r) => h('tr', { class: 'click', onclick: () => edit(r) },
