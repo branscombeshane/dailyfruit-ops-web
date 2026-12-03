@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-03.10';
+const APP_VERSION = '2026-12-03.11';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -16,7 +16,7 @@ const LINK_TYPE = new URLSearchParams(location.hash.replace(/^#/, '')).get('type
 const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
 const FREQ_LABEL = { once: 'Once off', weekly: 'Weekly', fortnightly: 'Fortnightly' };
 const TABS = [
-  ['home', 'Dashboard'], ['customers', 'Customers'], ['stock', 'Stock schedule'], ['products', 'Products'],
+  ['home', 'Dashboard'], ['customers', 'Customers and Ordering'], ['stock', 'Stock schedule'], ['products', 'Products'],
   ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['staff', 'Users', 'admin'],
 ];
 
@@ -963,7 +963,7 @@ async function viewCustomers(main) {
     render();
   }, 250));
   sortSel.addEventListener('change', () => { state.custSort = sortSel.value; render(); });
-  main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Customers'), searchIn, sortSel, h('span', { class: 'spacer' }),
+  main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Customers and Ordering'), searchIn, sortSel, h('span', { class: 'spacer' }),
     h('button', { onclick: () => newLine(null, reload) }, '+ Order line'),
     h('button', { class: 'primary', onclick: () => newCustomer(async (id) => { state.companyId = id; state.custSearch = ''; await reload(); }) }, '+ New customer')),
   tiles, h('div', { class: 'custcols' }, list, detail));
