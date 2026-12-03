@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-02.9';
+const APP_VERSION = '2026-12-03.1';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -928,7 +928,7 @@ async function showCompany(id, box, reloadList) {
   box.replaceChildren(h('div', { class: 'panel' }, loading()));
   const [c, contacts, locations] = await Promise.all([
     q(sb.from('companies').select('*').eq('id', id).single()),
-    q(sb.from('contacts').select('*').eq('company_id', id).order('is_primary', { ascending: false }).order('first_name')),
+    q(sb.from('contacts').select('*').eq('company_id', id).order('first_name').order('last_name')),
     q(sb.from('locations').select('*').eq('company_id', id).order('active', { ascending: false }).order('name')),
   ]);
   const refresh = () => showCompany(id, box, reloadList);
@@ -951,7 +951,7 @@ async function showCompany(id, box, reloadList) {
       p.invoice_per_location || n < 2 ? '' : `, ${n} locations as line items`) : null;
     return h('div', { class: 'client', 'data-client': p.id },
       h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('b', {}, person(p.id)),
-        p.is_primary ? h('span', { class: 'badge green' }, 'main contact') : null, p.active ? null : h('span', { class: 'badge' }, 'inactive'),
+        p.active ? null : h('span', { class: 'badge' }, 'inactive'),
         h('div', { class: 'muted small' }, [p.email, p.phone].filter(Boolean).join(' · ') || 'no e-mail or phone'), invLine),
       h('div', { class: 'btns' }, h('button', { onclick: () => editLocation(c, { contact_id: p.id }, contacts, refresh) }, '+ Location'),
         h('button', { onclick: () => editContact(c, p, refresh) }, 'Edit'))),
@@ -1007,20 +1007,19 @@ function editCompany(c, after) {
 }
 
 function editContact(company, p, after) {
-  p = p || { first_name: '', active: true, is_primary: false };
+  p = p || { first_name: '', active: true };
   const first = h('input', { value: p.first_name }), last = h('input', { value: p.last_name || '' });
   const email = h('input', { type: 'email', value: p.email || '' }), phone = h('input', { value: p.phone || '' });
-  const primary = h('input', { type: 'checkbox', checked: p.is_primary }), active = h('input', { type: 'checkbox', checked: p.active });
+  const active = h('input', { type: 'checkbox', checked: p.active });
   const split = h('select', {}, h('option', { value: 'one', selected: !p.invoice_per_location }, 'One invoice a month, each location as line items'),
     h('option', { value: 'per', selected: !!p.invoice_per_location }, 'One invoice per location'));
   dialog(p.id ? 'Edit client' : 'New client', h('div', { style: 'display:grid;gap:10px' },
     h('div', { class: 'grid2' }, field('First name', first), field('Last name', last)), h('div', { class: 'grid2' }, field('E-mail', email), field('Phone', phone)),
-    field('Invoices', split), h('label', { class: 'muted' }, primary, ' main contact of the company'), h('label', { class: 'muted' }, active, ' active')),
+    field('Invoices', split), h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!first.value.trim()) throw new Error('First name is required');
     const row = { first_name: first.value.trim(), last_name: last.value.trim() || null, email: email.value.trim() || null, phone: phone.value.trim() || null,
-      is_primary: primary.checked, active: active.checked, invoice_per_location: split.value === 'per' };
-    if (row.is_primary && !p.is_primary) await q(sb.from('contacts').update({ is_primary: false }).eq('company_id', company.id).eq('is_primary', true));
+      active: active.checked, invoice_per_location: split.value === 'per' };
     if (p.id) await q(sb.from('contacts').update(row).eq('id', p.id));
     else await q(sb.from('contacts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
     toast('Saved'); await after();
