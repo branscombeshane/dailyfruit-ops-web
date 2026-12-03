@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-03.8';
+const APP_VERSION = '2026-12-03.10';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -902,7 +902,7 @@ async function viewCustomers(main) {
     starting: { label: 'Starting soon', sub: 'a regular order starts in 30 days', test: (k) => k.lines.some((r) => isRegular(r) && r.start_date > today && r.start_date <= in30) },
     ending: { label: 'Ending soon', sub: 'a regular order ends in 30 days', warn: true, test: (k) => k.lines.some((r) => isRegular(r) && r.end_date && r.end_date >= today && r.end_date <= in30) },
     once: { label: 'Once-off orders', sub: 'still to deliver', test: (k) => k.lines.some((r) => r.frequency === 'once' && r.start_date >= today) },
-    closed: { label: 'Closed days ahead', sub: 'deliveries skipped', test: (k) => k.closed.length > 0 },
+    closed: { label: 'Changed days ahead', sub: 'a day with a different order', test: (k) => k.closed.length > 0 },
     none: { label: 'No running orders', sub: 'active company, nothing ordered', test: (k) => k.c.active && !k.lines.some(live) },
     noclient: { label: 'Location without a client', sub: 'needs a client', warn: true,
       test: (k) => k.locs.some((l) => l.active && !k.accounts.some((a) => a.id === l.account_id)) },
@@ -946,7 +946,7 @@ async function viewCustomers(main) {
           const nl = k.locs.filter((l) => l.active).length;
           return h('tr', { class: 'click' + (k.c.id === state.companyId ? ' sel' : ''), 'data-co': k.c.id, onclick: () => {
             open(k.c.id); if (window.innerWidth <= 900) detail.scrollIntoView({ behavior: 'smooth' }); } },
-          h('td', {}, k.c.name, k.c.active ? null : h('span', { class: 'badge' }, 'inactive'), k.closed.length ? h('span', { class: 'badge warn', title: 'closed days ahead' }, 'closed days') : null,
+          h('td', {}, k.c.name, k.c.active ? null : h('span', { class: 'badge' }, 'inactive'), k.closed.length ? h('span', { class: 'badge warn', title: 'changed days ahead' }, 'changed days') : null,
             nl > 1 ? h('div', { class: 'muted small' }, `${nl} locations`) : null),
           h('td', { class: 'num' }, k.trays ? Math.round(k.trays * 10) / 10 : ''),
           h('td', { class: 'num' }, k.value ? money(k.value) : ''));
@@ -996,7 +996,7 @@ function showCompany(k, box, o) {
     dayStrip(r),
     h('div', { class: 'num val hide-sm' }, linePerWeek(r) ? money(lineWeekVal(r)) + '/wk' : money(r.quantity * Number(r.product_price || 0))));
   const editLoc = (l) => editLocation(c, l, accs, contacts, reload);
-  const closeLoc = (l) => closeDaysDialog({ company: c, location: l, locIds: [l.id], label: `${l.name} (${c.name})` }, reload);
+  const closeLoc = (l) => closeDaysDialog({ lines: k.lines, closed: k.closed, locs: locations, company: c, location: l, locIds: [l.id], label: `${l.name} (${c.name})` }, reload);
   // A location's own parts: delivery contact / notes, its order lines, ended lines, buttons.
   const locInside = (l, plain) => {
     const ls = linesAt(l.id);
@@ -1009,7 +1009,7 @@ function showCompany(k, box, o) {
       ended.length ? h('details', { class: 'endedlines' }, h('summary', {}, `Ended order lines (${ended.length})`), ended.map(lineRow)) : null,
       h('div', { class: 'btns locbtns' },
         l.active ? h('button', { class: 'primary', onclick: () => newLine({ id: l.id, label: `${c.name} — ${l.name}` }, reload) }, '+ Order line') : null,
-        l.active ? h('button', { onclick: () => closeLoc(l) }, '🚫 Closed day') : null,
+        l.active ? h('button', { onclick: () => closeLoc(l) }, '📅 Edit a day') : null,
         h('button', { onclick: () => editLoc(l) }, plain ? 'Edit address' : 'Edit location')));
   };
   // plain: the only location of a one-client customer, shown as its delivery address (no Location box or name).
@@ -1024,7 +1024,7 @@ function showCompany(k, box, o) {
       : h('div', { class: 'grow' }, h('div', {}, h('span', { class: 'kind k-lo' }, 'Location'), h('b', {}, l.name),
         l.active ? null : h('span', { class: 'badge' }, 'inactive')),
       h('div', { class: 'muted small' }, addr)),
-    cl.length ? h('span', { class: 'badge warn' }, 'closed ' + dateRange(cl[0].from_date, cl[0].to_date)) : null,
+    cl.length ? h('span', { class: 'badge warn' }, (cl[0].partial ? 'less on ' : 'nothing on ') + dateRange(cl[0].from_date, cl[0].to_date)) : null,
     days.size ? h('span', { class: 'chip-s' }, daysRun(days)) : null,
     trays ? h('span', { class: 'chip-s strong' }, `${Math.round(trays * 10) / 10} tray${trays === 1 ? '' : 's'}/wk`) : ls.some((r) => r.is_current) ? null : h('span', { class: 'muted small' }, 'no orders')];
   };
@@ -1053,21 +1053,30 @@ function showCompany(k, box, o) {
     const n = mine.filter((l) => l.active).length;
     return h('div', { class: 'client', 'data-client': a.id },
       accHead(a, [h('button', { onclick: () => editLoc({ account_id: a.id, name: '', address_line1: '' }) }, '+ Location'),
-        n ? h('button', { onclick: () => closeDaysDialog({ company: c, account: a, locIds: mine.filter((l) => l.active).map((l) => l.id),
-          label: `${a.name}'s ${n === 1 ? 'location' : n + ' locations'} (${c.name})` }, reload) }, '🚫 Closed day') : null,
+        n ? h('button', { onclick: () => closeDaysDialog({ lines: k.lines, closed: k.closed, locs: locations, company: c, account: a, locIds: mine.filter((l) => l.active).map((l) => l.id),
+          label: `${a.name}'s ${n === 1 ? 'location' : n + ' locations'} (${c.name})` }, reload) }, '📅 Edit a day') : null,
         h('button', { onclick: () => editAccount(c, a, contacts, reload) }, 'Edit client')]),
       mine.length ? mine.map(locBlock) : h('div', { class: 'muted small locinfo' }, 'No locations yet.'));
   };
   const totalInv = liveAccs.reduce((s2, a) => { const n = live.filter((l) => l.account_id === a.id).length; return s2 + (n ? (a.invoice_per_location ? n : 1) : 0); }, 0);
-  const closedPanel = k.closed.length ? h('div', { class: 'panel closedp' }, h('div', { class: 'head' }, '🚫 Closed days ahead',
-    h('span', { class: 'muted' }, 'deliveries on these days are skipped')),
+  const closedPanel = k.closed.length ? h('div', { class: 'panel closedp' }, h('div', { class: 'head' }, '📅 Changed days ahead',
+    h('span', { class: 'muted' }, 'the order is different on these days')),
   k.closed.map((x) => h('div', { class: 'locrow' }, h('div', { class: 'grow' }, h('b', {}, dateRange(x.from_date, x.to_date)), ' · ',
     x.location_id ? `location ${x.location_name}` : x.account_id && !simple ? `client ${x.account_name}` : 'the whole customer',
+    x.partial ? '' : h('span', { class: 'badge warn' }, 'everything cancelled'),
     x.reason ? h('span', { class: 'muted' }, ' · ' + x.reason) : null,
-    h('div', { class: 'muted small' }, `${x.deliveries} deliver${x.deliveries === 1 ? 'y' : 'ies'} skipped (${money(x.value)}) so far`)),
-  h('div', { class: 'btns' }, h('button', { onclick: async () => {
-    if (!confirm(`Undo this closed day? The skipped deliveries on ${dateRange(x.from_date, x.to_date)} go back on the schedule.`)) return;
-    try { const n = await q(sb.rpc('reopen_days', { p_id: x.id })); toast(`${n} deliver${n === 1 ? 'y' : 'ies'} back on the schedule`); await reload(); } catch (err) { fail(err); }
+    x.partial ? h('div', { class: 'small' }, (x.lines || []).map((ln) => h('span', { class: 'chip-s', style: 'margin:2px 4px 0 0;display:inline-block' }, ln.product,
+      x.location_id || !ln.location ? '' : ` (${ln.location})`, ': ', ln.quantity ? `${ln.usual} → ${ln.quantity}` : 'removed'))) : null,
+    h('div', { class: 'muted small' }, [x.deliveries ? `${x.deliveries} deliver${x.deliveries === 1 ? 'y' : 'ies'} removed` : '',
+      x.changed ? `${x.changed} made smaller` : ''].filter(Boolean).join(', ') || 'nothing scheduled yet', x.value ? ` (${money(x.value)} less)` : '', ' so far')),
+  h('div', { class: 'btns' }, x.from_date === x.to_date ? h('button', { onclick: () => {
+    const lids = x.location_id ? [x.location_id] : live.filter((l) => !x.account_id || l.account_id === x.account_id).map((l) => l.id);
+    closeDaysDialog({ lines: k.lines, closed: k.closed, locs: locations, company: c, account: x.account_id ? accs.find((a) => a.id === x.account_id) : null,
+      location: x.location_id ? locations.find((l) => l.id === x.location_id) : null, locIds: lids,
+      label: x.location_id ? `${x.location_name} (${c.name})` : x.account_id ? `${x.account_name} (${c.name})` : `all of ${c.name}` }, reload, x.from_date);
+  } }, 'Edit') : null, h('button', { onclick: async () => {
+    if (!confirm(`Undo this change? The deliveries on ${dateRange(x.from_date, x.to_date)} go back to the usual order.`)) return;
+    try { const n = await q(sb.rpc('reopen_days', { p_id: x.id })); toast(`${n} deliver${n === 1 ? 'y' : 'ies'} back to the usual order`); await reload(); } catch (err) { fail(err); }
   } }, 'Undo'))))) : null;
   const peoplePanel = h('details', { class: 'others' }, h('summary', {}, `People (${contacts.length}): client contacts and delivery contacts`),
     contacts.map((p) => h('div', { class: 'locrow' }, h('div', { class: 'grow' }, personName(p), p.active ? null : h('span', { class: 'badge' }, 'inactive'),
@@ -1102,7 +1111,7 @@ function showCompany(k, box, o) {
   }
   box.replaceChildren(h('div', { class: 'detail' },
     h('div', { class: 'panel co-panel' }, h('div', { class: 'head' }, h('span', { class: 'kind k-co' }, 'Company'), c.name, h('span', { class: 'spacer', style: 'flex:1' }),
-      live.length > 1 ? h('button', { onclick: () => closeDaysDialog({ company: c, locIds: live.map((l) => l.id), label: `all of ${c.name}` }, reload) }, '🚫 Closed day') : null,
+      live.length > 1 ? h('button', { onclick: () => closeDaysDialog({ lines: k.lines, closed: k.closed, locs: locations, company: c, locIds: live.map((l) => l.id), label: `all of ${c.name}` }, reload) }, '📅 Edit a day') : null,
       h('button', { onclick: () => editCompany(c, reload) }, 'Edit company')),
     h('div', { style: 'padding:12px 14px;display:grid;gap:4px' },
       h('div', {}, h('span', { class: 'muted' }, 'Orders: '), k.trays ? `${Math.round(k.trays * 10) / 10} trays a week, ${money(k.value)} a week` : 'nothing running'),
@@ -1113,41 +1122,143 @@ function showCompany(k, box, o) {
     closedPanel, body));
 }
 
-// Closed day(s): skip every scheduled delivery of a company, one client's locations or one location for some days.
-function closeDaysDialog(scope, after) {
-  const from = h('input', { type: 'date', value: addDays(isoToday(), 1) });
-  const to = h('input', { type: 'date', value: addDays(isoToday(), 1) });
-  const reason = h('input', { placeholder: 'e.g. Office closed, public holiday, year-end shutdown' });
-  const info = h('div', { class: 'note' }, '…');
+// Edit a day (Shane, 3 Dec 2026): pick the day; that day's order is listed and staff change quantities, remove products
+// or add products just for that day. Saved in one go (edit_day): changes to the usual products are a one-day change
+// ("Changed days ahead", Undo = the usual order back); added products are once-off order lines of that day.
+function closeDaysDialog(scope, after, startDay) {
+  const day = h('input', { type: 'date', value: startDay || addDays(isoToday(), 1) });
+  const reason = h('input', { placeholder: 'e.g. Half the team on leave, office closed, function on the day' });
+  const list = h('div', { class: 'daylist' }, '…');
+  const total = h('div', { class: 'note' });
+  const addBox = h('div');
   const horizon = (() => { const d = new Date(isoToday() + 'T12:00:00Z'); return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 2, 0)).toISOString().slice(0, 10); })();
-  const check = debounce(async () => {
-    if (!from.value || !to.value) { info.textContent = 'Choose the days.'; return; }
-    if (to.value < from.value) { info.textContent = 'The last day is before the first day.'; return; }
+  const lineInfo = new Map((scope.lines || []).map((r) => [r.id, r]));
+  const manyLocs = scope.locIds.length > 1;
+  const locName = (id) => ((scope.locs || []).find((l) => l.id === id) || {}).name || '';
+  const sameScope = (x) => (x.account_id || null) === (scope.account ? scope.account.id : null) && (x.location_id || null) === (scope.location ? scope.location.id : null);
+  let rows = []; let own = null; let loadedDay = null;
+  // A row: {kind 'usual'|'extra', lineId, name, where, usual, price, input, locked}
+  const val = (r) => Math.max(0, Number(r.input.value) || 0);
+  const summary = () => {
+    let diff = 0; const notes = [];
+    for (const r of rows) {
+      if (r.locked) continue;
+      const v = val(r), base = r.kind === 'usual' ? r.usual : 0;
+      diff += (v - base) * r.price;
+      r.row.classList.toggle('gone', v === 0);
+      r.row.classList.toggle('less', v > 0 && v !== base && r.kind === 'usual');
+    }
+    const usual = rows.filter((r) => r.kind === 'usual' && !r.locked);
+    const off = usual.filter((r) => val(r) === 0).length, changed = usual.filter((r) => val(r) > 0 && val(r) !== r.usual).length;
+    const extras = rows.filter((r) => r.kind === 'extra' && val(r) > 0).length;
+    if (off) notes.push(`${off} removed`); if (changed) notes.push(`${changed} different quantit${changed === 1 ? 'y' : 'ies'}`);
+    if (extras) notes.push(`${extras} extra product${extras === 1 ? '' : 's'}`);
+    total.replaceChildren(!rows.length ? '' : notes.length ? h('span', {}, notes.join(', '), ` · ${diff < 0 ? money(-diff) + ' less' : diff > 0 ? money(diff) + ' more' : 'same value'} than usual.`)
+      : 'The usual order. Change a quantity, Remove a product or add one.');
+  };
+  const makeRow = (r, current) => {
+    r.start = current;
+    r.input = h('input', { type: 'number', min: 0, step: 1, value: current, class: 'qty', disabled: !!r.locked });
+    r.input.addEventListener('input', summary);
+    const set = (v) => { r.input.value = v; summary(); };
+    const sub = [manyLocs && r.where ? r.where : '', r.kind === 'usual' ? `usually ${r.usual}` : 'extra, this day only', r.locked || ''].filter(Boolean).join(' · ');
+    r.row = h('div', { class: 'dayrow' + (r.locked ? ' locked' : '') }, h('div', { class: 'grow' }, h('b', {}, r.name), h('div', { class: 'muted small' }, sub)),
+      h('label', { class: 'small muted' }, 'Deliver ', r.input),
+      r.locked ? null : [
+        r.kind === 'usual' && r.usual > 1 ? h('button', { type: 'button', onclick: () => set(Math.floor(r.usual / 2)) }, 'Half') : null,
+        h('button', { type: 'button', onclick: () => set(0) }, 'Remove'),
+        r.kind === 'usual' ? h('button', { type: 'button', class: 'linkbtn', onclick: () => set(r.usual) }, 'Usual') : null]);
+    return r;
+  };
+  const draw = () => {
+    list.replaceChildren(...(rows.length ? rows.map((r) => r.row) : [h('div', { class: 'muted' }, 'Nothing is ordered for that day.')]),
+      day.value < isoToday() ? h('div', { class: 'warntext' }, 'This day is in the past: only change it if the delivery really was different.') : '');
+    summary();
+  };
+  const load = debounce(async () => {
+    if (!day.value) { list.replaceChildren('Choose the day.'); rows = []; summary(); return; }
+    list.replaceChildren('Loading…'); loadedDay = null;
     try {
-      const rows = await q(sb.from('deliveries').select('amount,location_id,delivery_date').in('location_id', scope.locIds)
-        .gte('delivery_date', from.value).lte('delivery_date', to.value).eq('status', 'scheduled').eq('invoicing_status', 'pending').limit(5000));
-      const val = rows.reduce((s2, r) => s2 + Number(r.amount || 0), 0);
-      const daysN = new Set(rows.map((r) => r.delivery_date)).size;
-      info.replaceChildren(rows.length ? h('span', {}, 'This skips ', h('b', {}, `${rows.length} deliver${rows.length === 1 ? 'y' : 'ies'}`),
-        ` (${money(val)}) on ${daysN} day${daysN === 1 ? '' : 's'}.`) : 'Nothing is scheduled there on those days yet.',
-      to.value > horizon ? ' Days after ' + niceDate(horizon) + ' are not scheduled yet: they are skipped when they are.' : '',
-      from.value < isoToday() ? h('div', { class: 'warntext' }, 'These days are in the past: only skip them if the delivery really did not happen.') : '');
-    } catch (err) { info.textContent = err.message; }
+      const dels = (await q(sb.from('deliveries').select('id,order_line_id,location_id,quantity,unit_price,status,invoicing_status,closure_id,closure_prev_qty')
+        .in('location_id', scope.locIds).eq('delivery_date', day.value).limit(2000))).filter((d) => scope.locIds.includes(d.location_id));
+      const closures = (scope.closed || []).filter((x) => x.from_date <= day.value && x.to_date >= day.value);
+      own = closures.find((x) => x.from_date === x.to_date && sameScope(x)) || null;
+      reason.value = own ? own.reason || '' : reason.value;
+      rows = [];
+      const seen = new Set();
+      for (const d of dels) {
+        const li = lineInfo.get(d.order_line_id) || {};
+        seen.add(d.order_line_id);
+        const r = { kind: li.frequency === 'once' ? 'extra' : 'usual', lineId: d.order_line_id, locId: d.location_id, name: li.product_name || 'Product',
+          where: li.location_name || locName(d.location_id), usual: li.quantity || d.closure_prev_qty || d.quantity, price: Number(d.unit_price || li.product_price || 0) };
+        const mine = own && d.closure_id === own.id;
+        let current = d.status === 'skipped' ? 0 : d.quantity;
+        if (d.invoicing_status === 'invoiced') r.locked = 'invoiced already';
+        else if (d.closure_id && !mine) { const c = closures.find((x) => x.id === d.closure_id); r.locked = 'changed for ' + (c ? (c.location_id ? 'the location' : c.account_id ? 'the client' : 'the whole company') + ' ' + dateRange(c.from_date, c.to_date) : 'another change'); }
+        else if (!d.closure_id && d.status === 'skipped' && r.kind === 'usual') r.locked = 'skipped on the delivery schedule';
+        else if (r.kind === 'usual' && !mine) current = d.quantity;
+        rows.push(makeRow(r, current));
+      }
+      if (day.value > horizon) { // not on the schedule yet: the running lines that deliver that weekday
+        const wd = new Date(day.value + 'T12:00:00Z').getUTCDay() || 7;
+        for (const li of scope.lines || []) {
+          if (seen.has(li.id) || !scope.locIds.includes(li.location_id) || li.start_date > day.value || (li.end_date && li.end_date < day.value)) continue;
+          if (li.frequency === 'once' ? li.start_date !== day.value : !(li.weekdays || []).includes(wd)) continue;
+          const held = own && own.lines ? own.lines.find((x) => x.order_line_id === li.id) : null;
+          const r = { kind: li.frequency === 'once' ? 'extra' : 'usual', lineId: li.id, locId: li.location_id, name: li.product_name, where: li.location_name, usual: li.quantity, price: Number(li.product_price || 0) };
+          rows.push(makeRow(r, held ? held.quantity : own && !own.partial ? 0 : li.quantity));
+        }
+      }
+      rows.sort((a, b) => (a.kind === b.kind ? 0 : a.kind === 'usual' ? -1 : 1) || a.where.localeCompare(b.where) || a.name.localeCompare(b.name));
+      loadedDay = day.value;
+      draw();
+    } catch (err) { list.replaceChildren(err.message); }
   }, 250);
-  from.addEventListener('change', () => { if (!to.value || to.value < from.value) to.value = from.value; check(); });
-  to.addEventListener('change', check);
-  check();
-  dialog('Closed day', h('div', { style: 'display:grid;gap:10px' },
-    h('div', {}, 'No deliveries to ', h('b', {}, scope.label), ' on:'),
-    h('div', { class: 'grid2' }, field('From', from), field('Until (same day for one day)', to)),
-    field('Reason (shows on the customer)', reason), info,
-    h('div', { class: 'muted small' }, 'The order itself stays: deliveries carry on after these days. Undo it any time under "Closed days ahead".')),
-  [{ label: 'Cancel' }, { label: 'Skip these days', class: 'primary', run: async () => {
-    if (!from.value || !to.value) throw new Error('Choose the days');
-    if (to.value < from.value) throw new Error('The last day is before the first day');
-    const r = await q(sb.rpc('close_days', { p_company_id: scope.company.id, p_account_id: scope.account ? scope.account.id : null,
-      p_location_id: scope.location ? scope.location.id : null, p_from: from.value, p_to: to.value, p_reason: reason.value.trim() || null }));
-    toast(`Closed: ${r.skipped} deliver${r.skipped === 1 ? 'y' : 'ies'} skipped`); await after();
+  let products = null;
+  const addProduct = async () => {
+    products = products || await q(sb.from('products').select('id,name,price').eq('branch_id', state.branchId).eq('active', true).order('name'));
+    const prod = h('select', {}, h('option', { value: '' }, '— choose —'), products.map((p) => h('option', { value: p.id }, `${p.name} (${money(p.price)})`)));
+    const qty = h('input', { type: 'number', min: 1, value: 1, class: 'qty' });
+    const loc = manyLocs ? h('select', {}, scope.locIds.map((id) => h('option', { value: id }, locName(id) || 'Location ' + id))) : null;
+    addBox.replaceChildren(h('div', { class: 'dayrow addrow' }, field('Product', prod), loc ? field('Location', loc) : null, field('Quantity', qty),
+      h('button', { type: 'button', class: 'primary', onclick: () => {
+        if (!prod.value) { toast('Choose a product'); return; }
+        const p = products.find((x) => x.id === Number(prod.value));
+        const lid = loc ? Number(loc.value) : scope.locIds[0];
+        const r = { kind: 'extra', lineId: null, locId: lid, productId: p.id, name: p.name, where: locName(lid), usual: 0, price: Number(p.price || 0) };
+        rows.push(makeRow(r, Math.max(1, Number(qty.value) || 1))); addBox.replaceChildren(addBtn); draw();
+      } }, 'Add'),
+      h('button', { type: 'button', class: 'linkbtn', onclick: () => addBox.replaceChildren(addBtn) }, 'cancel')));
+  };
+  const addBtn = h('button', { type: 'button', onclick: () => addProduct().catch(fail) }, '+ Add a product for this day');
+  addBox.replaceChildren(addBtn);
+  day.addEventListener('change', load);
+  load();
+  dialog('Edit a day', h('div', { style: 'display:grid;gap:10px' },
+    h('div', {}, 'Order of ', h('b', {}, scope.label)),
+    h('div', { class: 'grid2' }, field('Day', day), h('div', { style: 'align-self:end' },
+      h('button', { type: 'button', onclick: () => { rows.forEach((r) => { if (!r.locked) r.input.value = 0; }); summary(); } }, 'Nothing this day'))),
+    list, addBox, total,
+    field('Reason (shows on the customer)', reason),
+    h('div', { class: 'muted small' }, 'Only this day changes: the order carries on as usual afterwards. Undo it any time under "Changed days ahead".')),
+  [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
+    if (!day.value || loadedDay !== day.value) throw new Error('Wait for the day to load');
+    const bad = rows.find((r) => !r.locked && (r.input.value === '' || !Number.isInteger(Number(r.input.value)) || Number(r.input.value) < 0));
+    if (bad) throw new Error(`Type a whole number for ${bad.name} (0 = none)`);
+    const usual = rows.filter((r) => r.kind === 'usual' && !r.locked);
+    const extras = rows.filter((r) => r.kind === 'extra' && !r.locked);
+    const changes = usual.filter((r) => val(r) !== r.usual);
+    const keptExtras = extras.filter((r) => val(r) > 0);
+    const all = usual.length > 0 && usual.every((r) => val(r) === 0) && !keptExtras.length;
+    const extrasChanged = extras.some((r) => !r.lineId ? val(r) > 0 : val(r) !== r.start);
+    if (!changes.length && !own && !extrasChanged) throw new Error('Nothing changed: change a quantity, Remove a product or add one');
+    const r = await q(sb.rpc('edit_day', { p_company_id: scope.company.id, p_account_id: scope.account ? scope.account.id : null,
+      p_location_id: scope.location ? scope.location.id : null, p_day: day.value, p_reason: reason.value.trim() || null, p_all: all,
+      p_lines: all ? null : changes.map((x) => ({ order_line_id: x.lineId, quantity: val(x) })),
+      p_once: extras.map((x) => ({ id: x.lineId, location_id: x.locId, product_id: x.productId || null, quantity: val(x) })) }));
+    const said = [r.skipped ? `${r.skipped} removed` : '', r.changed ? `${r.changed} changed` : '', r.added ? `${r.added} added` : '',
+      r.updated ? `${r.updated} extra changed` : '', r.removed ? `${r.removed} extra removed` : ''].filter(Boolean);
+    toast(`${niceDate(day.value)}: ` + (said.join(', ') || 'back to the usual order')); await after();
   } }]);
 }
 

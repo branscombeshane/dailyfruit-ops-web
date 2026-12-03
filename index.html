@@ -156,6 +156,16 @@
   .client { border-left: 4px solid var(--brand); }
   .client .locrow { border-left: 3px solid #cfe3cf; margin-left: 16px; padding-left: 14px; }
   .badge.warn { background: #fff3e0; color: var(--warn); }
+  .linkbtn { background: none; border: 0; color: var(--brand); padding: 4px 2px; text-decoration: underline; cursor: pointer; }
+  .daylist { display: grid; gap: 6px; max-height: 50vh; overflow: auto; }
+  .dayrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; }
+  .dayrow input.qty { width: 64px; }
+  .dayrow.less { background: #fff8ec; }
+  .dayrow.gone { background: #fbeaea; }
+  .dayrow.gone b { text-decoration: line-through; color: var(--muted); }
+  .dayrow.locked { opacity: .6; }
+  .dayrow.addrow { background: #f7faf7; align-items: end; }
+  .dayrow.addrow .field { margin: 0; }
   details.locd { border-top: 1px dashed var(--line); margin-left: 16px; border-left: 3px solid #cfe3cf; }
   details.locd.off { opacity: .6; }
   details.locd > summary { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 8px 14px; cursor: pointer; list-style: none; }
