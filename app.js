@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-03.4';
+const APP_VERSION = '2026-12-03.5';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -20,7 +20,7 @@ const TABS = [
   ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['staff', 'Users', 'admin'],
 ];
 
-const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, companyTab: 'clients', stockFrom: null, stockTo: null, ordFilter: 'active', ordSort: 'name', ordSearch: '' };
+const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, companyTab: 'clients', stockFrom: null, stockTo: null, ordFilter: 'active', ordSort: 'name', ordSearch: '', prodFilter: 'active', prodSort: 'ordered', prodSearch: '' };
 
 // ------------------------------------------------------------------------------------------------
 // Small helpers
@@ -1129,30 +1129,89 @@ async function viewProducts(main) {
   return sub === 'items' ? viewItems(main, nav) : viewProductList(main, nav);
 }
 
+// Products: what each tray costs, what is in it, who orders it now and how much sells this month.
 async function viewProductList(main, subnav) {
-  const showInactive = h('input', { type: 'checkbox' });
-  const search = h('input', { type: 'search', placeholder: 'Search products…' });
-  const list = h('div', { class: 'panel' });
-  let items = [];
-  const load = async () => {
-    list.replaceChildren(loading());
-    let query = sb.from('products').select('*, product_items(quantity, item_id, items(name))').eq('branch_id', state.branchId).order('name');
-    if (!showInactive.checked) query = query.eq('active', true);
-    if (search.value.trim()) query = query.ilike('name', `%${search.value.trim()}%`);
-    const [rows, its] = await Promise.all([q(query), q(sb.from('items').select('id,name,active').eq('branch_id', state.branchId).order('name'))]);
-    items = its;
-    list.replaceChildren(rows.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Product'), h('th', { class: 'num' }, 'Price'), h('th', {}, 'VAT'), h('th', {}, 'What is in it'))),
-      h('tbody', {}, rows.map((p) => h('tr', { class: 'click', onclick: () => editProduct(p, items, load) },
-        h('td', {}, p.name, p.active ? null : h('span', { class: 'badge' }, 'inactive')), h('td', { class: 'num' }, money(p.price)),
-        h('td', {}, p.vat_type === 'vat_inclusive' ? 'VAT inclusive' : 'Zero rated'),
-        h('td', { class: 'muted' }, p.product_items.map((x) => `${x.quantity} ${x.items.name}`).join(', ') || '—')))))
-      : h('div', { class: 'empty' }, 'No products.'));
+  const today = isoToday(), mStart = today.slice(0, 8) + '01', mEnd = addDays(addDays(mStart, 32).slice(0, 8) + '01', -1);
+  const [products, items, lines, sales] = await Promise.all([
+    qAll(() => sb.from('products').select('*, product_items(quantity, item_id, items(name))').eq('branch_id', state.branchId).order('name')),
+    q(sb.from('items').select('id,name,active').eq('branch_id', state.branchId).order('name')),
+    qAll(() => sb.from('order_lines_view').select('product_id,company_id,company_name,location_name,quantity,frequency,weekdays,start_date,end_date,is_current')
+      .eq('branch_id', state.branchId).eq('is_current', true)),
+    q(sb.rpc('sales_by_product', { p_branch: state.branchId, p_from: mStart, p_to: mEnd })),
+  ]);
+  const reload = () => renderTabKeepScroll();
+  const perWeek = (r) => (r.frequency === 'weekly' ? (r.weekdays || []).length : r.frequency === 'fortnightly' ? (r.weekdays || []).length / 2 : 0);
+  const byProd = new Map();
+  for (const r of lines) {
+    if (!byProd.has(r.product_id)) byProd.set(r.product_id, { lines: [], cos: new Set(), perWeek: 0 });
+    const x = byProd.get(r.product_id); x.lines.push(r); x.cos.add(r.company_id); if (r.start_date <= today) x.perWeek += perWeek(r) * r.quantity;
+  }
+  const salesBy = new Map(sales.map((x) => [x.product_id, x]));
+  const rows = products.map((p) => {
+    const u = byProd.get(p.id) || { lines: [], cos: new Set(), perWeek: 0 };
+    const sm = salesBy.get(p.id);
+    return { ...p, use: u, customers: u.cos.size, perWeek: Math.round(u.perWeek * 10) / 10, monthQty: sm ? Number(sm.trays) : 0, monthValue: sm ? Number(sm.value) : 0 };
+  });
+  const FILTERS = {
+    active: { label: 'Active products', test: (p) => p.active },
+    ordered: { label: 'Ordered now', test: (p) => p.active && p.customers > 0, sub: 'in running orders' },
+    unordered: { label: 'Not ordered', test: (p) => p.active && p.customers === 0, sub: 'active but nobody orders it' },
+    empty: { label: 'Nothing inside', test: (p) => p.active && !p.product_items.length, sub: 'no items: missing from fruit needed' },
+    inactive: { label: 'Inactive', test: (p) => !p.active },
   };
-  search.addEventListener('input', debounce(() => load().catch(fail), 300));
-  showInactive.addEventListener('change', () => load().catch(fail));
-  main.replaceChildren(subnav, h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Products'), search, h('label', { class: 'muted' }, showInactive, ' show inactive'),
-    h('span', { class: 'spacer' }), h('button', { class: 'primary', onclick: () => editProduct(null, items, load) }, '+ New product')), list);
-  await load();
+  const searchIn = h('input', { type: 'search', placeholder: 'Search products or items…', value: state.prodSearch });
+  const sortSel = h('select', {}, [['ordered', 'Sort: most ordered'], ['sales', 'Sort: sales this month'], ['name', 'Sort: A–Z'], ['price', 'Sort: price']]
+    .map(([v, l]) => h('option', { value: v, selected: state.prodSort === v }, l)));
+  const tiles = h('div', { class: 'tiles' });
+  const box = h('div', { class: 'panel' });
+  const whoDialog = (p) => {
+    const by = new Map();
+    for (const r of p.use.lines) {
+      const k = r.company_id;
+      if (!by.has(k)) by.set(k, { name: r.company_name, locs: new Set(), perWeek: 0, once: 0 });
+      const x = by.get(k); x.locs.add(r.location_name); if (r.frequency === 'once') x.once += r.quantity; else x.perWeek += perWeek(r) * r.quantity;
+    }
+    const list = [...by.values()].sort((x, y) => y.perWeek - x.perWeek || x.name.localeCompare(y.name));
+    const dlg = dialog(`${p.name}: who orders it`, list.length ? h('div', { class: 'dlist' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Customer'),
+      h('th', { class: 'num' }, 'Locations'), h('th', { class: 'num' }, 'Per week'), h('th', { class: 'num' }, 'Once-off'))),
+    h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => { dlg.close(); state.ordSearch = x.name; state.ordFilter = 'active'; goTab('orders'); } },
+      h('td', {}, x.name), h('td', { class: 'num' }, x.locs.size), h('td', { class: 'num' }, Math.round(x.perWeek * 10) / 10 || ''), h('td', { class: 'num' }, x.once || ''))))))
+      : h('div', { class: 'empty' }, 'Nobody has it in a running order.'), [{ label: 'Close' }]);
+    dlg.classList.add('wide');
+  };
+  const render = () => {
+    const f = FILTERS[state.prodFilter] || FILTERS.active;
+    tiles.replaceChildren(...Object.entries(FILTERS).map(([k, F]) => {
+      const t = tile(F.label, rows.filter(F.test).length, () => { state.prodFilter = k; render(); },
+        (state.prodFilter === k ? 'on' : '') + ((k === 'empty' || k === 'unordered') && rows.some(F.test) ? ' warn' : ''));
+      if (F.sub) t.append(h('div', { class: 'sub' }, F.sub));
+      return t;
+    }));
+    const s2 = state.prodSearch.trim().toLowerCase();
+    let list = rows.filter(f.test);
+    if (s2) list = list.filter((p) => p.name.toLowerCase().includes(s2) || p.product_items.some((x) => x.items.name.toLowerCase().includes(s2)));
+    const cmp = { name: (a, b) => a.name.localeCompare(b.name), price: (a, b) => b.price - a.price || a.name.localeCompare(b.name),
+      sales: (a, b) => b.monthValue - a.monthValue || a.name.localeCompare(b.name), ordered: (a, b) => b.perWeek - a.perWeek || b.customers - a.customers || a.name.localeCompare(b.name) }[state.prodSort] || ((a, b) => a.name.localeCompare(b.name));
+    list.sort(cmp);
+    box.replaceChildren(list.length ? h('table', { class: 'prodtable' }, h('thead', {}, h('tr', {}, h('th', {}, 'Product'), h('th', { class: 'num' }, 'Price'),
+      h('th', {}, 'What is in it'), h('th', { class: 'num' }, 'Customers'), h('th', { class: 'num' }, 'Per week'), h('th', { class: 'num hide-sm' }, 'This month'))),
+    h('tbody', {}, list.map((p) => h('tr', { class: 'click', onclick: () => editProduct(p, items, reload) },
+      h('td', {}, h('b', {}, p.name), p.active ? null : h('span', { class: 'badge' }, 'inactive'),
+        h('div', { class: 'muted small' }, p.vat_type === 'vat_inclusive' ? 'VAT inclusive' : 'Zero rated')),
+      h('td', { class: 'num' }, money(p.price)),
+      h('td', {}, p.product_items.length ? h('div', { class: 'ichips' }, p.product_items.slice().sort((a, b) => a.items.name.localeCompare(b.items.name))
+        .map((x) => h('span', { class: 'ichip' }, x.items.name, h('b', {}, '×' + x.quantity)))) : h('span', { class: 'warntext' }, 'nothing inside')),
+      h('td', { class: 'num' }, p.customers ? h('button', { class: 'link', onclick: (e) => { e.stopPropagation(); whoDialog(p); } }, p.customers) : h('span', { class: 'muted' }, '–')),
+      h('td', { class: 'num' }, p.perWeek || h('span', { class: 'muted' }, '–')),
+      h('td', { class: 'num hide-sm' }, p.monthQty ? [String(p.monthQty), h('div', { class: 'muted small' }, money(p.monthValue))] : h('span', { class: 'muted' }, '–'))))))
+      : h('div', { class: 'empty' }, s2 ? 'Nothing matches.' : 'No products here.'));
+  };
+  searchIn.addEventListener('input', debounce(() => { state.prodSearch = searchIn.value; render(); }, 200));
+  sortSel.addEventListener('change', () => { state.prodSort = sortSel.value; render(); });
+  main.replaceChildren(subnav, h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Products'), searchIn, sortSel,
+    h('span', { class: 'spacer' }), h('button', { class: 'primary', onclick: () => editProduct(null, items, reload) }, '+ New product')),
+  tiles, h('div', { class: 'help muted noprint' }, 'Per week: trays in running orders (fortnightly counts half). This month: scheduled deliveries this month. Tap a product to change it, the Customers number to see who orders it.'), box);
+  render();
 }
 
 // Items: the fruit (and other things) products are made of. Fruit needed = deliveries x what is in each product.
