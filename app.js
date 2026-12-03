@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-03.7';
+const APP_VERSION = '2026-12-03.8';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -998,7 +998,7 @@ function showCompany(k, box, o) {
   const editLoc = (l) => editLocation(c, l, accs, contacts, reload);
   const closeLoc = (l) => closeDaysDialog({ company: c, location: l, locIds: [l.id], label: `${l.name} (${c.name})` }, reload);
   // A location's own parts: delivery contact / notes, its order lines, ended lines, buttons.
-  const locInside = (l, extraBtns) => {
+  const locInside = (l, plain) => {
     const ls = linesAt(l.id);
     const running = ls.filter((r) => r.is_current), ended = ls.filter((r) => !r.is_current);
     return h('div', { class: 'locbody' },
@@ -1010,17 +1010,20 @@ function showCompany(k, box, o) {
       h('div', { class: 'btns locbtns' },
         l.active ? h('button', { class: 'primary', onclick: () => newLine({ id: l.id, label: `${c.name} — ${l.name}` }, reload) }, '+ Order line') : null,
         l.active ? h('button', { onclick: () => closeLoc(l) }, '🚫 Closed day') : null,
-        h('button', { onclick: () => editLoc(l) }, 'Edit location'), extraBtns || null));
+        h('button', { onclick: () => editLoc(l) }, plain ? 'Edit address' : 'Edit location')));
   };
-  const locSummary = (l) => {
+  // plain: the only location of a one-client customer, shown as its delivery address (no Location box or name).
+  const locSummary = (l, plain) => {
     const ls = linesAt(l.id);
     const reg = ls.filter((r) => r.is_current && r.frequency !== 'once' && r.start_date <= today);
     const days = new Set(reg.flatMap((r) => r.weekdays || []));
     const trays = reg.reduce((s2, r) => s2 + linePerWeek(r) * r.quantity, 0);
     const cl = closedFor(l);
-    return [h('div', { class: 'grow' }, h('div', {}, h('span', { class: 'kind k-lo' }, 'Location'), h('b', {}, l.name),
-      l.active ? null : h('span', { class: 'badge' }, 'inactive')),
-    h('div', { class: 'muted small' }, [l.address_line1, l.address_line2, l.city].filter(Boolean).join(', '))),
+    const addr = [l.address_line1, l.address_line2, l.city].filter(Boolean).join(', ');
+    return [plain ? h('div', { class: 'grow' }, h('span', { class: 'muted' }, 'Delivers to: '), addr, l.active ? null : h('span', { class: 'badge' }, 'inactive'))
+      : h('div', { class: 'grow' }, h('div', {}, h('span', { class: 'kind k-lo' }, 'Location'), h('b', {}, l.name),
+        l.active ? null : h('span', { class: 'badge' }, 'inactive')),
+      h('div', { class: 'muted small' }, addr)),
     cl.length ? h('span', { class: 'badge warn' }, 'closed ' + dateRange(cl[0].from_date, cl[0].to_date)) : null,
     days.size ? h('span', { class: 'chip-s' }, daysRun(days)) : null,
     trays ? h('span', { class: 'chip-s strong' }, `${Math.round(trays * 10) / 10} tray${trays === 1 ? '' : 's'}/wk`) : ls.some((r) => r.is_current) ? null : h('span', { class: 'muted small' }, 'no orders')];
@@ -1077,12 +1080,12 @@ function showCompany(k, box, o) {
   if (simple) {
     // One client, one location: one card. The location stays visible; more locations or clients are an option.
     const a = accs[0], l = locations[0];
-    body = h('div', { class: 'panel simplecard' }, h('div', { class: 'head' }, 'Client, location & orders'),
+    body = h('div', { class: 'panel simplecard' }, h('div', { class: 'head' }, 'Client & orders'),
       a ? accHead(a, [h('button', { onclick: () => editAccount(c, a, contacts, reload) }, 'Edit client')])
         : h('div', { class: 'locinfo' }, h('button', { class: 'primary', onclick: () => editAccount(c, null, contacts, reload) }, '+ Client')),
-      l ? h('div', { class: 'simpleloc' }, h('div', { class: 'simplehead' }, locSummary(l)), locInside(l))
+      l ? h('div', { class: 'simpleloc' }, h('div', { class: 'simplehead' }, locSummary(l, true)), locInside(l, true))
         : a ? h('div', { class: 'locinfo' }, h('button', { class: 'primary', onclick: () => editLoc({ account_id: a.id, name: c.name, address_line1: '' }) }, '+ Location')) : null,
-      a && l ? h('div', { class: 'growbar' }, h('span', { class: 'muted small' }, 'More delivery places or separately invoiced people?'),
+      a && l ? h('div', { class: 'growbar' }, h('span', { class: 'muted small' }, 'Delivers to more than one place, or invoices more than one person?'),
         h('button', { onclick: () => editLoc({ account_id: a.id, name: '', address_line1: '' }) }, '+ Add a location'),
         h('button', { onclick: () => editAccount(c, null, contacts, reload) }, '+ Add a client')) : null,
       peoplePanel);
