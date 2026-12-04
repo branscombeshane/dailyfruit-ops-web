@@ -346,6 +346,21 @@ async function schUpload(f, pathNoExt) {
   await q(sb.storage.from('schools').upload(path, blob, { contentType: blob.type || f.type || 'application/octet-stream', upsert: true }));
   return path;
 }
+// A letterhead logo is kept in the contractor row itself (a small data URL), so every printout has it at once.
+async function schLogoData(f) {
+  if (!f.type.startsWith('image/')) throw new Error('The logo must be a picture (PNG or JPG)');
+  const bmp = await createImageBitmap(f);
+  const k = Math.min(1, 900 / Math.max(bmp.width, bmp.height));
+  const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+  const g = cv.getContext('2d');
+  const png = /png|gif|svg|webp/.test(f.type);
+  if (!png) { g.fillStyle = '#fff'; g.fillRect(0, 0, cv.width, cv.height); }
+  g.drawImage(bmp, 0, 0, cv.width, cv.height);
+  let d = cv.toDataURL(png ? 'image/png' : 'image/jpeg', 0.9);
+  if (d.length > 590000) d = cv.toDataURL('image/jpeg', 0.8);
+  if (d.length > 590000) throw new Error('That logo is too big; use a smaller picture');
+  return d;
+}
 async function schSignedUrl(path) {
   if (!path) return null;
   schSignedUrl.cache = schSignedUrl.cache || new Map();
@@ -422,6 +437,11 @@ async function schPrint(pages, title) {
   const box = h('div', { id: 'printdoc' }, pages);
   document.body.append(box); document.body.classList.add('printing-doc');
   await Promise.all([...box.querySelectorAll('img')].map((img) => (img.complete ? null : new Promise((res) => { img.onload = res; img.onerror = res; }))));
+  // Pages are fixed A4 boxes: lay them out off screen and tighten any page whose content does not fit.
+  box.classList.add('pp-measure');
+  const over = (p) => p.scrollHeight > p.clientHeight + 2 || [...p.querySelectorAll('.pp-grow')].some((g) => g.scrollHeight > g.clientHeight + 2);
+  for (const p of box.querySelectorAll('.pp')) for (const k of ['pp-dense', 'pp-denser', 'pp-densest']) { if (!over(p)) break; p.classList.add(k); }
+  box.classList.remove('pp-measure');
   const old = document.title; document.title = title || old;
   const done = () => { document.body.classList.remove('printing-doc'); box.remove(); document.title = old; window.removeEventListener('afterprint', done); };
   window.addEventListener('afterprint', done);
@@ -448,15 +468,21 @@ function schPrintChooser(base, d, kind) {
   } }]);
 }
 
+// Every printout is a full A4 page (210 x 297 mm, our own margins; the browser's date / title / address / page number are
+// switched off by @page margin 0). Pages: .pp > header, body (.pp-grow takes the spare space), footer.
+const ppCap = (t) => h('div', { class: 'pp-cap' }, t);
+const ppKv = (k, v) => h('div', { class: 'pp-kv' }, h('span', {}, k), h('b', {}, v == null || v === '' ? '–' : v));
+async function schLogoSrc(c) { return c.logo_data || (c.logo_path ? await schSignedUrl(c.logo_path).catch(() => null) : null); }
+
 async function schLetterhead(c) {
-  const logo = c.logo_path ? await schSignedUrl(c.logo_path).catch(() => null) : null;
-  return h('div', { class: 'pd-letter' }, logo ? h('img', { class: 'pd-logo', src: logo, alt: '' }) : h('div'),
-    h('div', { class: 'pd-con' }, h('div', { class: 'pd-conname' }, c.name),
-      c.reg_no ? h('div', {}, 'Reg. no. ' + c.reg_no) : null,
-      c.address ? c.address.split('\n').map((x) => h('div', {}, x)) : null,
-      c.contact_person ? h('div', {}, 'Contact: ' + c.contact_person) : null,
-      c.phone ? h('div', {}, 'Tel: ' + c.phone) : null, c.email ? h('div', {}, c.email) : null,
-      c.csd_no ? h('div', {}, 'CSD: ' + c.csd_no) : null, c.bbbee_no ? h('div', {}, 'B-BBEE: ' + c.bbbee_no) : null, c.vat_no ? h('div', {}, 'VAT: ' + c.vat_no) : null));
+  const logo = await schLogoSrc(c);
+  const ids = [c.reg_no ? 'Reg. ' + c.reg_no : null, c.vat_no ? 'VAT ' + c.vat_no : null, c.csd_no ? 'CSD ' + c.csd_no : null, c.bbbee_no ? 'B-BBEE ' + c.bbbee_no : null].filter(Boolean);
+  return h('div', { class: 'pp-head' },
+    h('div', { class: 'pp-logo' }, logo ? h('img', { src: logo, alt: '' }) : h('div', { class: 'pp-logoname' }, c.name || '')),
+    h('div', { class: 'pp-from' }, h('div', { class: 'pp-fromname' }, c.name || ''),
+      c.address ? h('div', {}, c.address.split('\n').join(', ')) : null,
+      h('div', {}, [c.contact_person, c.phone].filter(Boolean).join(' · ')), c.email ? h('div', {}, c.email) : null,
+      ids.length ? h('div', { class: 'pp-ids' }, ids.join('  ·  ')) : null));
 }
 
 async function schPrintNotes(base, d, list) {
@@ -468,18 +494,28 @@ async function schPrintNotes(base, d, list) {
     const route = base.route.get(v.school.route_id);
     const date = schDeliveryDate(w.week_start, route);
     const lines = v.lines.filter((l) => Number(l.quantity) > 0);
-    const notes = v.lines.filter((l) => l.changed).map((l) => `${l.product}: ${l.planned_qty != null ? 'planned ' + schQty({ quantity: l.planned_qty, bags: l.planned_bags, unit: l.unit }) + ', ' : ''}delivered ${schQty(l)}${l.note ? ' – ' + l.note : ''}`);
-    pages.push(h('section', { class: 'pd-page' }, heads.get(c.id).cloneNode(true), h('div', { class: 'pd-title' }, 'DELIVERY NOTE'),
-      h('table', { class: 'pd-grid' }, h('tbody', {},
-        h('tr', {}, h('th', {}, 'Department'), h('td', {}, DEPT_NAME), h('th', {}, 'School'), h('td', {}, v.school.name)),
-        h('tr', {}, h('th', {}, 'Address'), h('td', {}, DEPT_ADDRESS), h('th', {}, 'School address'), h('td', {}, v.school.address || '')),
-        h('tr', {}, h('th', {}, 'Delivery date'), h('td', {}, date ? niceDate(date) : `Week of ${niceDate(w.week_start)}`), h('th', {}, 'Learners / EMIS'), h('td', {}, `${schNum(v.sc ? v.sc.learners : v.school.learners)} / ${v.school.emis}`)))),
-      h('table', { class: 'pd-lines' }, h('thead', {}, h('tr', {}, h('th', {}, 'Product'), h('th', { class: 'num' }, 'Quantity'), h('th', {}, 'Unit'), h('th', { class: 'num' }, 'Bags'))),
-        h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, String(l.product || '').toUpperCase()), h('td', { class: 'num' }, schNum(l.quantity)), h('td', {}, l.unit === 'each' ? 'EACH' : 'KG'), h('td', { class: 'num' }, l.bags != null ? schNum(l.bags) : ''))))),
-      h('div', { class: 'pd-comments' }, h('b', {}, 'Comments: '), notes.join('; ')),
-      h('div', { class: 'pd-route' }, h('b', {}, 'Route: '), route ? `${route.name} (stop ${v.school.stop ?? '?'})` : ''),
-      h('div', { class: 'pd-sign' }, h('div', {}, h('b', {}, 'GOODS RECEIVED IN GOOD CONDITION'), h('div', { class: 'pd-line' }, 'Name:'), h('div', { class: 'pd-line' }, 'Signature:'), h('div', { class: 'pd-line' }, 'Date:')),
-        h('div', { class: 'pd-stamp' }, 'SCHOOL STAMP'))));
+    const notes = v.lines.filter((l) => l.changed).map((l) => `${l.product}: ${l.planned_qty != null ? 'scheduled ' + schQty({ quantity: l.planned_qty, bags: l.planned_bags, unit: l.unit }) + ', ' : ''}delivered ${schQty(l)}${l.note ? ' (' + l.note + ')' : ''}`);
+    const learners = v.sc ? v.sc.learners : v.school.learners;
+    pages.push(h('section', { class: 'pp' }, heads.get(c.id).cloneNode(true),
+      h('div', { class: 'pp-titlebar' }, h('div', { class: 'pp-title' }, 'Delivery note'),
+        h('div', { class: 'pp-meta' }, ppKv('Delivery date', date ? niceDate(date) : 'Week of ' + niceDate(w.week_start)), ppKv('Week', w.week_no || ''),
+          ppKv('Route', route ? `${route.name} · stop ${v.school.stop ?? '–'}` : ''))),
+      h('div', { class: 'pp-cards' },
+        h('div', { class: 'pp-card' }, ppCap('Deliver to'), h('div', { class: 'pp-big' }, v.school.name), h('div', {}, v.school.address || ''),
+          h('div', { class: 'pp-row' }, ppKv('EMIS', String(v.school.emis)), ppKv('Learners', schNum(learners)), ppKv('Type', v.school.phase || ''))),
+        h('div', { class: 'pp-card' }, ppCap('On behalf of'), h('div', { class: 'pp-big' }, DEPT_NAME), h('div', {}, DEPT_ADDRESS),
+          h('div', { class: 'pp-muted' }, 'National School Nutrition Programme'))),
+      h('table', { class: 'pp-table pp-lines' }, h('thead', {}, h('tr', {}, h('th', { class: 'c' }, '#'), h('th', {}, 'Product'), h('th', { class: 'c' }, 'Unit'),
+        h('th', { class: 'r' }, 'Quantity'), h('th', { class: 'r' }, 'Bags / packs'), h('th', { class: 'c', style: 'width:26mm' }, 'Received ✓'))),
+      h('tbody', {}, lines.map((l, i) => h('tr', {}, h('td', { class: 'c' }, i + 1), h('td', {}, h('b', {}, l.product), l.changed ? h('span', { class: 'pp-flag' }, ' changed') : null),
+        h('td', { class: 'c' }, l.unit === 'each' ? 'each' : 'kg'), h('td', { class: 'r num-big' }, schNum(l.quantity)), h('td', { class: 'r num-big' }, l.bags != null ? schNum(l.bags) : '–'), h('td', {}))))),
+      h('div', { class: 'pp-box pp-grow' }, ppCap('Comments'), notes.length ? h('div', {}, notes.join('; ')) : null, h('div', { class: 'pp-ruled' })),
+      h('div', { class: 'pp-sign' },
+        h('div', { class: 'pp-box' }, ppCap('Received in good condition by the school'),
+          ['Name', 'Designation', 'Signature', 'Date & time'].map((k) => h('div', { class: 'pp-field' }, h('span', {}, k)))),
+        h('div', { class: 'pp-box pp-stamp' }, ppCap('School stamp'))),
+      h('div', { class: 'pp-box pp-driver' }, ppCap('Delivered by'), h('div', { class: 'pp-fields2' }, ['Driver', 'Signature'].map((k) => h('div', { class: 'pp-field' }, h('span', {}, k))))),
+      h('div', { class: 'pp-foot' }, h('span', {}, `${c.name || ''} · Delivery note`), h('span', {}, `Week ${w.week_no || ''} · EMIS ${v.school.emis}`))));
   }
   if (!pages.length) { toast('No schools to print', true); return; }
   schPrint(pages, `Delivery notes ${w.label || w.week_start}`);
@@ -487,27 +523,35 @@ async function schPrintNotes(base, d, list) {
 
 function schDriverCols(base, d) {
   const wp = new Map(d.wprods.map((x) => [x.category, x]));
-  return SCH_CATS.map(([c, label]) => { const x = wp.get(c); const p = x && base.product.get(x.product_id); return p ? { c, p, label: p.name + (p.bag_size ? ' (bags)' : p.unit === 'each' ? '' : ' (kg)') } : null; })
+  return SCH_CATS.map(([c]) => { const x = wp.get(c); const p = x && base.product.get(x.product_id); return p ? { c, p, label: p.name, unit: p.bag_size ? 'bags' : p.unit === 'each' ? 'each' : 'kg' } : null; })
     .filter((x) => x && d.lines.some((l) => l.product_id === x.p.id));
 }
+const ppDate = (w) => `Week ${w.week_no || ''} · ${niceDate(w.week_start)} – ${niceDate(addDays(w.week_start, 4))}`;
+const ppPlain = (title, sub, right) => h('div', { class: 'pp-head pp-plain' }, h('div', {}, h('div', { class: 'pp-kicker' }, 'Daily Fruit · Schools'), h('div', { class: 'pp-title' }, title), sub ? h('div', { class: 'pp-sub' }, sub) : null),
+  h('div', { class: 'pp-meta' }, right));
 
 function schPrintDrivers(base, d, groups) {
   const w = d.week, cols = schDriverCols(base, d);
   const pages = groups.map((g) => {
     const tot = new Map();
     const date = schDeliveryDate(w.week_start, g.route);
-    return h('section', { class: 'pd-page' }, h('div', { class: 'pd-rhead' }, h('div', {}, h('div', { class: 'pd-title', style: 'text-align:left;margin:0' }, `${g.route.name} – ${SCH_DAYS[g.route.weekday].toUpperCase()}`),
-      h('div', {}, niceDate(date), ' · ', schWeekTitle(w))), h('div', { style: 'text-align:right' }, g.route.driver ? h('div', {}, h('b', {}, 'Drivers: '), g.route.driver) : null, g.route.map_url ? h('div', { class: 'small' }, g.route.map_url) : null)),
-    h('table', { class: 'pd-lines' }, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, '#'), h('th', { style: 'width:34%' }, 'School'), cols.map((x) => h('th', { class: 'num' }, x.label)), h('th', {}, 'Other / changes'), h('th', { style: 'width:18%' }, 'School signature'))),
-      h('tbody', {}, g.list.map((v) => {
-        const other = v.lines.filter((l) => l.changed && !cols.some((x) => x.p.id === l.product_id) && Number(l.quantity) > 0);
-        return h('tr', {}, h('td', { class: 'num' }, v.school.stop ?? ''), h('td', {}, h('b', {}, v.school.name), h('div', { class: 'small' }, v.school.address || '')),
-          cols.map((x) => { const l = v.lines.find((y) => y.product_id === x.p.id); const n = l ? Number(l.bags != null ? l.bags : l.quantity) : 0;
-            tot.set(x.p.id, (tot.get(x.p.id) || 0) + n); return h('td', { class: 'num' }, l && n ? schNum(n) + (l.changed ? ' *' : '') : '–'); }),
-          h('td', { class: 'small' }, other.map((l) => `${l.product} ${schQty(l)}`).join('; ')), h('td'));
-      })),
-      h('tfoot', {}, h('tr', {}, h('th'), h('th', {}, 'TOTAL'), cols.map((x) => h('th', { class: 'num' }, schNum(tot.get(x.p.id) || 0))), h('th'), h('th')))),
-    h('p', { class: 'small' }, '* changed from the schedule (swap or shortage)'));
+    const rows = g.list.map((v) => {
+      const other = v.lines.filter((l) => (l.changed && !cols.some((x) => x.p.id === l.product_id)) && Number(l.quantity) > 0);
+      return h('tr', {}, h('td', { class: 'c num-big' }, v.school.stop ?? ''), h('td', {}, h('b', {}, v.school.name), h('div', { class: 'pp-small' }, v.school.address || '')),
+        cols.map((x) => { const l = v.lines.find((y) => y.product_id === x.p.id); const n = l ? Number(l.bags != null ? l.bags : l.quantity) : 0;
+          tot.set(x.p.id, (tot.get(x.p.id) || 0) + n); return h('td', { class: 'r num-big' + (l && l.changed ? ' pp-changed' : '') }, l && n ? schNum(n) : '–'); }),
+        h('td', { class: 'pp-small' }, other.map((l) => `${l.product} ${schQty(l)}`).join('; ')), h('td'), h('td'));
+    });
+    return h('section', { class: 'pp pp-land' },
+      ppPlain(`Driver list · ${g.route.name}`, date ? niceDate(date) : SCH_DAYS[g.route.weekday], [ppKv('Week', w.week_no || ''), ppKv('Drivers', g.route.driver || ''), ppKv('Schools', g.list.length)]),
+      h('div', { class: 'pp-grow pp-tablewrap' }, h('table', { class: 'pp-table pp-fill pp-fixed' },
+        h('colgroup', {}, h('col', { style: 'width:10mm' }), h('col'), cols.map(() => h('col', { style: `width:${cols.length > 5 ? 16 : 18}mm` })), h('col', { style: 'width:28mm' }), h('col', { style: 'width:14mm' }), h('col', { style: 'width:36mm' })),
+        h('thead', {}, h('tr', {}, h('th', { class: 'c' }, '#'), h('th', {}, 'School'), cols.map((x) => h('th', { class: 'r' }, x.label, h('div', { class: 'pp-unit' }, x.unit))),
+          h('th', {}, 'Other'), h('th', {}, 'Time'), h('th', {}, 'Signature'))),
+        h('tbody', {}, rows),
+        h('tfoot', {}, h('tr', {}, h('td'), h('td', {}, 'Total'), cols.map((x) => h('td', { class: 'r' }, schNum(tot.get(x.p.id) || 0))), h('td'), h('td'), h('td'))))),
+      h('div', { class: 'pp-sign2' }, ['Loaded by', 'Checked by', 'Driver'].map((k) => h('div', { class: 'pp-field' }, h('span', {}, k)))),
+      h('div', { class: 'pp-foot' }, h('span', {}, g.route.map_url ? 'Route map: ' + g.route.map_url : ''), h('span', {}, 'Shaded = changed from the schedule (swap or shortage)')));
   });
   if (!pages.length) { toast('No routes to print', true); return; }
   schPrint(pages, `Driver lists ${w.label || w.week_start}`);
@@ -522,19 +566,26 @@ function schPrintPacking(base, d) {
     const prods = new Map();
     for (const g of gs) for (const v of g.list) for (const l of v.lines) {
       if (!(Number(l.quantity) > 0)) continue;
-      if (!prods.has(l.product_id)) prods.set(l.product_id, { name: l.product, unit: l.unit, bagged: l.bags != null, ord: l.ord, total: 0, bags: 0, by: new Map() });
+      if (!prods.has(l.product_id)) prods.set(l.product_id, { name: l.product, unit: l.unit, bagged: l.bags != null, bagSize: l.bag_size, ord: l.ord, total: 0, bags: 0, by: new Map() });
       const p = prods.get(l.product_id);
       p.total += Number(l.quantity); p.bags += Number(l.bags || 0);
       const k = g.route ? g.route.id : 0; p.by.set(k, (p.by.get(k) || 0) + Number(l.bags != null ? l.bags : l.quantity));
     }
     const list = [...prods.values()].sort((a, b) => a.ord - b.ord || a.name.localeCompare(b.name));
-    return h('section', { class: 'pd-page' }, h('div', { class: 'pd-title', style: 'text-align:left' }, `PACKING LIST – ${day ? SCH_DAYS[day].toUpperCase() + ' ' + niceDate(addDays(w.week_start, day - 1)) : 'NO ROUTE'}`),
-      h('div', {}, schWeekTitle(w)),
-      h('table', { class: 'pd-lines' }, h('thead', {}, h('tr', {}, h('th', {}, 'Product'), h('th', { class: 'num' }, 'Total bags'), h('th', { class: 'num' }, 'Total kg / each'),
-        gs.map((g) => h('th', { class: 'num' }, g.route ? g.route.name : 'No route')))),
-      h('tbody', {}, list.map((p) => h('tr', {}, h('td', {}, h('b', {}, p.name)), h('td', { class: 'num' }, p.bagged ? schNum(p.bags) : ''), h('td', { class: 'num' }, schNum(p.total) + (p.unit === 'each' ? '' : ' kg')),
-        gs.map((g) => h('td', { class: 'num' }, schNum(p.by.get(g.route ? g.route.id : 0) || 0) + (p.bagged ? ' bags' : ''))))))),
-      h('p', { class: 'small' }, 'Bags: whole bags per school (rounded to the nearest, at least 1). Swaps and shortages are included.'));
+    const schools = gs.reduce((s, g) => s + g.list.length, 0);
+    const date = day ? addDays(w.week_start, day - 1) : null;
+    return h('section', { class: 'pp' }, ppPlain('Packing list', day ? niceDate(date) : 'Schools without a route', [ppKv('Week', w.week_no || ''), ppKv('Routes', gs.length), ppKv('Schools', schools)]),
+      h('div', { class: 'pp-section' }, 'Total to pack'),
+      h('table', { class: 'pp-table pp-lines' }, h('thead', {}, h('tr', {}, h('th', {}, 'Product'), h('th', { class: 'r' }, 'Bags / packs'), h('th', { class: 'r' }, 'Total'), h('th', { class: 'c', style: 'width:24mm' }, 'Packed ✓'))),
+        h('tbody', {}, list.map((p) => h('tr', {}, h('td', {}, h('b', {}, p.name), p.bagSize ? h('span', { class: 'pp-muted' }, ` · bags of ${schNum(p.bagSize)} ${p.unit === 'each' ? '' : 'kg'}`) : null),
+          h('td', { class: 'r num-big' }, p.bagged ? schNum(p.bags) : '–'), h('td', { class: 'r num-big' }, schNum(p.total) + (p.unit === 'each' ? '' : ' kg')), h('td'))))),
+      h('div', { class: 'pp-section' }, 'Per route (bags, or each / kg where not bagged)'),
+      h('table', { class: 'pp-table pp-lines' }, h('thead', {}, h('tr', {}, h('th', {}, 'Route'), h('th', { class: 'r' }, 'Schools'), list.map((p) => h('th', { class: 'r' }, p.name)), h('th', { class: 'c', style: 'width:22mm' }, 'Loaded ✓'))),
+        h('tbody', {}, gs.map((g) => h('tr', {}, h('td', {}, h('b', {}, g.route ? g.route.name : 'No route'), g.route && g.route.driver ? h('div', { class: 'pp-small' }, g.route.driver) : null),
+          h('td', { class: 'r' }, g.list.length), list.map((p) => h('td', { class: 'r num-big' }, schNum(p.by.get(g.route ? g.route.id : 0) || 0))), h('td'))))),
+      h('div', { class: 'pp-box pp-grow' }, ppCap('Notes: shortages, substitutes, stock left over'), h('div', { class: 'pp-ruled' })),
+      h('div', { class: 'pp-sign2' }, ['Packed by', 'Checked by', 'Date & time'].map((k) => h('div', { class: 'pp-field' }, h('span', {}, k)))),
+      h('div', { class: 'pp-foot' }, h('span', {}, 'Whole bags per school, rounded to the nearest (at least 1). Swaps and shortages included.'), h('span', {}, ppDate(w))));
   });
   if (!pages.length) { toast('Nothing to pack this week', true); return; }
   schPrint(pages, `Packing list ${w.label || w.week_start}`);
@@ -542,18 +593,26 @@ function schPrintPacking(base, d) {
 
 function schPrintInvoices(base, d) {
   const w = d.week, delSchools = schDeliverySchools(d);
-  const cons = [...new Set([...d.invLines.map((l) => l.contractor_id), ...delSchools.keys()])].map((id) => base.contractor.get(id)).filter(Boolean);
+  const cons = [...new Set([...d.invLines.map((l) => l.contractor_id), ...delSchools.keys()])].map((id) => base.contractor.get(id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
   const pages = cons.map((c) => {
     const lines = d.invLines.filter((l) => l.contractor_id === c.id);
     const goods = lines.reduce((s, l) => s + Number(l.amount), 0), n = delSchools.get(c.id) || 0;
-    return h('section', { class: 'pd-page' }, h('div', { class: 'pd-title', style: 'text-align:left' }, `INVOICE DETAILS – ${c.name}`),
-      h('div', {}, schWeekTitle(w), ' · for Sage (Pyroca), not a tax invoice', c.sage_customer ? ' · customer ' + c.sage_customer : ''),
-      h('h3', {}, 'Goods'),
-      h('table', { class: 'pd-lines' }, h('thead', {}, h('tr', {}, h('th', {}, 'Description'), h('th', { class: 'num' }, 'Quantity'), h('th', { class: 'num' }, 'Excl. price'), h('th', { class: 'num' }, 'VAT %'), h('th', { class: 'num' }, 'Excl. total'))),
-        h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, l.invoice_desc || l.product), h('td', { class: 'num' }, schNum(l.quantity)), h('td', { class: 'num' }, money(l.price)), h('td', { class: 'num' }, '0%'), h('td', { class: 'num' }, money(l.amount))))),
-        h('tfoot', {}, h('tr', {}, h('th', {}, 'Total'), h('th'), h('th'), h('th'), h('th', { class: 'num' }, money(goods))))),
-      h('h3', {}, 'Delivery (separate invoice)'),
-      h('p', {}, c.delivery_fee != null ? `${schPlural(n, 'school')} × ${money(c.delivery_fee)} = ${money(n * Number(c.delivery_fee))}` : `${schPlural(n, 'school')} – delivery fee not set`));
+    const fee = c.delivery_fee != null ? Number(c.delivery_fee) : null;
+    const inv = (kind) => (d.invoices.find((x) => x.contractor_id === c.id && x.kind === kind) || {}).sage_number || '';
+    return h('section', { class: 'pp' }, ppPlain('Invoice details', 'For capturing in Sage (Pyroca) · not a tax invoice', [ppKv('Week', w.week_no || ''), ppKv('Invoice date', niceDate(addDays(w.week_start, -4))), ppKv('Delivery week', w.label || niceDate(w.week_start))]),
+      h('div', { class: 'pp-cards' }, h('div', { class: 'pp-card' }, ppCap('Customer'), h('div', { class: 'pp-big' }, c.sage_customer || c.name), h('div', {}, c.name),
+        c.vat_no ? h('div', {}, 'VAT ' + c.vat_no) : null, c.address ? h('div', {}, c.address.split('\n').join(', ')) : null),
+      h('div', { class: 'pp-card' }, ppCap('Summary'), ppKv('Goods', money(goods)), ppKv('Delivery', fee == null ? 'fee not set' : money(n * fee)), ppKv('Schools', n),
+        ppKv('Sage invoices', [inv('goods'), inv('delivery')].filter(Boolean).join(' / ') || 'not recorded yet'))),
+      h('div', { class: 'pp-section' }, 'Goods invoice'),
+      h('table', { class: 'pp-table pp-lines' }, h('thead', {}, h('tr', {}, h('th', {}, 'Description'), h('th', { class: 'r' }, 'Quantity'), h('th', { class: 'r' }, 'Excl. price'), h('th', { class: 'r' }, 'VAT'), h('th', { class: 'r' }, 'Excl. total'))),
+        h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, h('b', {}, l.invoice_desc || l.product)), h('td', { class: 'r' }, schNum(l.quantity)), h('td', { class: 'r' }, money(l.price)), h('td', { class: 'r' }, '0%'), h('td', { class: 'r' }, money(l.amount))))),
+        h('tfoot', {}, h('tr', {}, h('td', { colspan: 4 }, 'Total'), h('td', { class: 'r' }, money(goods))))),
+      h('div', { class: 'pp-section' }, 'Delivery invoice (separate)'),
+      h('table', { class: 'pp-table pp-lines' }, h('thead', {}, h('tr', {}, h('th', {}, 'Description'), h('th', { class: 'r' }, 'Schools'), h('th', { class: 'r' }, 'Fee per school'), h('th', { class: 'r' }, 'Excl. total'))),
+        h('tbody', {}, h('tr', {}, h('td', {}, h('b', {}, `School deliveries, week ${w.week_no || ''}`)), h('td', { class: 'r' }, n), h('td', { class: 'r' }, fee == null ? 'not set' : money(fee)), h('td', { class: 'r' }, fee == null ? '–' : money(n * fee))))),
+      h('div', { class: 'pp-grow' }),
+      h('div', { class: 'pp-foot' }, h('span', {}, 'Quantities: the department\'s schedule, rounded per school (onions up, the rest to the nearest whole).'), h('span', {}, ppDate(w))));
   });
   schPrint(pages, `Invoices ${w.label || w.week_start}`);
 }
@@ -650,7 +709,7 @@ async function schContractorsView(main, nav) {
   h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Contractor'), h('th', { class: 'num' }, 'Schools'), h('th', {}, 'Sage customer'), h('th', { class: 'num' }, 'Delivery fee per school'), h('th', {}, 'Logo'))),
     h('tbody', {}, base.contractors.map((c) => h('tr', { class: 'click', onclick: () => schEditContractor(c) }, h('td', {}, c.name),
       h('td', { class: 'num' }, base.schools.filter((s) => s.contractor_id === c.id && s.active).length), h('td', {}, c.sage_customer || h('span', { class: 'warntext' }, 'not set')),
-      h('td', { class: 'num' }, c.delivery_fee != null ? money(c.delivery_fee) : h('span', { class: 'warntext' }, 'not set')), h('td', {}, c.logo_path ? '✓' : '–')))))));
+      h('td', { class: 'num' }, c.delivery_fee != null ? money(c.delivery_fee) : h('span', { class: 'warntext' }, 'not set')), h('td', {}, c.logo_data || c.logo_path ? '✓' : h('span', { class: 'warntext' }, 'none'))))))));
 }
 
 function schEditContractor(c) {
@@ -660,8 +719,9 @@ function schEditContractor(c) {
     address: h('textarea', { rows: 3 }, x.address || ''), contact_person: inp('contact_person'), phone: inp('phone'), email: inp('email'), sage_customer: inp('sage_customer'),
     delivery_fee: h('input', { type: 'number', step: '0.01', min: 0, value: x.delivery_fee ?? '' }) };
   const logo = h('input', { type: 'file', accept: 'image/*' });
-  const logoBox = h('div', { class: 'muted' }, x.logo_path ? '' : 'No logo yet.');
-  if (x.logo_path) schShowFile(logoBox, x.logo_path);
+  const logoBox = h('div', { class: 'muted' }, x.logo_data ? h('img', { src: x.logo_data, alt: '', style: 'max-height:80px;max-width:260px' }) : x.logo_path ? '' : 'No logo yet.');
+  if (!x.logo_data && x.logo_path) schShowFile(logoBox, x.logo_path);
+  logo.onchange = async () => { const d = logo.files[0] ? await schLogoData(logo.files[0]).catch(() => null) : null; if (d) logoBox.replaceChildren(h('img', { src: d, alt: '', style: 'max-height:80px;max-width:260px' })); };
   const dlg = dialog(c ? c.name : 'New contractor', h('div', { style: 'display:grid;gap:10px' }, field('Name', f.name), h('div', { class: 'grid2' }, field('Short name', f.short_name), field('Registration no.', f.reg_no)),
     h('div', { class: 'grid2' }, field('CSD no.', f.csd_no), field('B-BBEE no.', f.bbbee_no)), h('div', { class: 'grid2' }, field('VAT no.', f.vat_no), field('Contact person', f.contact_person)),
     field('Address (letterhead)', f.address), h('div', { class: 'grid2' }, field('Phone', f.phone), field('E-mail', f.email)),
@@ -676,8 +736,8 @@ function schEditContractor(c) {
     if (id) await q(sb.from('school_contractors').update(row).eq('id', id));
     else id = (await q(sb.from('school_contractors').insert(row).select('id').single())).id;
     if (logo.files[0]) {
-      const path = await schUpload(logo.files[0], `logos/${id}-${Date.now()}`);
-      await q(sb.from('school_contractors').update({ logo_path: path }).eq('id', id));
+      const data = await schLogoData(logo.files[0]);
+      await q(sb.from('school_contractors').update({ logo_data: data, logo_path: null }).eq('id', id));
       if (x.logo_path) sb.storage.from('schools').remove([x.logo_path]).catch(() => {});
     }
     toast('Saved'); renderTabKeepScroll();

@@ -137,24 +137,95 @@
   .stockgrid td.click, .stockgrid th.click { cursor: pointer; }
   .stockgrid td.click:hover, .stockgrid th.click:hover { background: var(--brand-soft); }
   .stockgrid .tot { font-weight: 700; background: #fafbfa; }
-  /* Schools printouts (delivery notes, driver lists, packing list, invoices): rendered into #printdoc */
+  /* Schools printouts (delivery notes, driver lists, packing list, invoices): rendered into #printdoc, one .pp per A4 page.
+     @page margin 0 = no browser date / title / address / page number; the page keeps its own margins as padding. */
   #printdoc { display: none; }
-  .pd-page { font-size: 12px; color: #000; }
-  .pd-letter { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; border-bottom: 2px solid #000; padding-bottom: 8px; }
-  .pd-logo { max-height: 90px; max-width: 220px; object-fit: contain; }
-  .pd-con { text-align: right; font-size: 11px; line-height: 1.35; }
-  .pd-conname { font-weight: 700; font-size: 15px; }
-  .pd-title { font-size: 18px; font-weight: 700; text-align: center; margin: 12px 0; letter-spacing: 1px; }
-  .pd-grid, .pd-lines { width: 100%; border-collapse: collapse; margin: 8px 0; }
-  .pd-grid th, .pd-grid td, .pd-lines th, .pd-lines td { border: 1px solid #000; padding: 5px 7px; font-size: 12px; color: #000; background: #fff; }
-  .pd-grid th, .pd-lines th { background: #eee; text-align: left; }
-  .pd-lines .num { text-align: right; }
-  .pd-lines td .small, .pd-page .small { font-size: 10px; }
-  .pd-comments, .pd-route { margin: 10px 0; min-height: 18px; }
-  .pd-sign { display: grid; grid-template-columns: 1fr 220px; gap: 20px; margin-top: 18px; }
-  .pd-line { border-bottom: 1px solid #000; height: 28px; margin-top: 8px; padding-top: 12px; }
-  .pd-stamp { border: 1px solid #000; height: 140px; display: flex; align-items: flex-start; justify-content: center; padding-top: 6px; font-weight: 700; }
-  .pd-rhead { display: flex; justify-content: space-between; gap: 20px; border-bottom: 2px solid #000; padding-bottom: 6px; margin-bottom: 6px; }
+  .pp { --ink: #1d2733; --line: #b7c0ca; --soft: #eef1f5; --accent: #22303c;
+    width: 210mm; height: 296.5mm; padding: 13mm 14mm 10mm; box-sizing: border-box; display: flex; flex-direction: column; gap: 4mm;
+    overflow: hidden; background: #fff; color: var(--ink); font: 10.5pt/1.35 "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    -webkit-print-color-adjust: exact; print-color-adjust: exact; break-after: page; page-break-after: always; }
+  .pp:last-child { break-after: auto; page-break-after: auto; }
+  .pp.pp-land { page: land; width: 297mm; height: 209.5mm; padding: 10mm 13mm 8mm; gap: 3mm; }
+  .pp-table .num-big { white-space: nowrap; }
+  .pp > * { flex: none; }
+  .pp .pp-grow { flex: 1 1 auto; min-height: 0; }
+  .pp-head { display: flex; justify-content: space-between; align-items: center; gap: 10mm; padding-bottom: 4mm; border-bottom: 1.2mm solid var(--accent); }
+  .pp-logo { flex: none; max-width: 75mm; }
+  .pp-logo img { display: block; max-height: 28mm; max-width: 75mm; object-fit: contain; }
+  .pp-logoname { font-size: 17pt; font-weight: 800; letter-spacing: .3px; color: var(--accent); max-width: 80mm; line-height: 1.15; }
+  .pp-from { text-align: right; font-size: 8.8pt; line-height: 1.45; color: #3b4652; }
+  .pp-fromname { font-size: 12pt; font-weight: 700; color: var(--ink); margin-bottom: 1mm; }
+  .pp-ids { margin-top: 1mm; color: #66717d; font-size: 8pt; }
+  .pp-plain { align-items: flex-end; }
+  .pp-kicker { font-size: 8pt; font-weight: 700; letter-spacing: 1.5px; text-transform: uppercase; color: #66717d; }
+  .pp-title { font-size: 20pt; font-weight: 800; letter-spacing: .5px; text-transform: uppercase; color: var(--accent); line-height: 1.1; }
+  .pp-sub { font-size: 12pt; font-weight: 600; margin-top: 1mm; }
+  .pp-titlebar { display: flex; justify-content: space-between; align-items: flex-end; gap: 8mm; }
+  .pp-meta { display: flex; gap: 0; border: 0.3mm solid var(--line); border-radius: 1.5mm; overflow: hidden; }
+  .pp-meta .pp-kv { padding: 1.6mm 3.5mm; border-left: 0.3mm solid var(--line); background: var(--soft); }
+  .pp-meta .pp-kv:first-child { border-left: 0; }
+  .pp-kv { display: flex; flex-direction: column; min-width: 0; }
+  .pp-kv > span { font-size: 7.5pt; text-transform: uppercase; letter-spacing: .8px; color: #66717d; }
+  .pp-kv > b { font-size: 10.5pt; font-weight: 700; }
+  .pp-card .pp-kv { flex-direction: row; justify-content: space-between; gap: 4mm; padding: .6mm 0; border-bottom: 0.2mm dotted var(--line); }
+  .pp-card .pp-kv > span { font-size: 8.5pt; }
+  .pp-card .pp-row .pp-kv { flex-direction: column; border: 0; padding: 0; gap: 0; }
+  .pp-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 4mm; }
+  .pp-card, .pp-box { border: 0.3mm solid var(--line); border-radius: 1.5mm; padding: 3mm 3.5mm; }
+  .pp-card { border-top: 1mm solid var(--accent); }
+  .pp-cap { font-size: 7.5pt; font-weight: 700; text-transform: uppercase; letter-spacing: 1.2px; color: #66717d; margin-bottom: 1.2mm; }
+  .pp-big { font-size: 13pt; font-weight: 700; line-height: 1.2; margin-bottom: 1mm; }
+  .pp-row { display: flex; gap: 8mm; margin-top: 2mm; }
+  .pp-muted { color: #66717d; }
+  .pp-small { font-size: 8.3pt; color: #4a5560; line-height: 1.3; }
+  .pp-section { font-size: 9pt; font-weight: 700; text-transform: uppercase; letter-spacing: 1.2px; color: var(--accent); margin-bottom: -2mm; }
+  .pp-table { width: 100%; border-collapse: collapse; }
+  .pp-table th { background: var(--accent); color: #fff; font-size: 8.5pt; font-weight: 600; text-transform: uppercase; letter-spacing: .5px; text-align: left; padding: 2mm 2.5mm; border: 0.3mm solid var(--accent); vertical-align: bottom; }
+  .pp-table td { padding: 2mm 2.5mm; border: 0.3mm solid var(--line); vertical-align: middle; }
+  .pp-table tbody tr:nth-child(even) td { background: #f7f8fa; }
+  .pp-table tfoot td { font-weight: 800; background: var(--soft); border-top: 0.6mm solid var(--accent); }
+  .pp-table .r { text-align: right; } .pp-table .c { text-align: center; }
+  .pp-table .num-big { font-size: 12pt; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .pp-unit { font-size: 7pt; font-weight: 400; text-transform: none; opacity: .85; }
+  .pp-lines td { padding: 3mm 2.5mm; }
+  .pp-flag { font-size: 7.5pt; font-weight: 700; color: #b45309; text-transform: uppercase; }
+  .pp-changed { background: #fde9c8 !important; }
+  .pp-tablewrap { display: flex; flex-direction: column; }
+  .pp-fill { height: 100%; }
+  .pp-fill tbody tr { height: auto; }
+  #printdoc.pp-measure { display: block; position: absolute; left: -400mm; top: 0; }
+  #printdoc.pp-measure .pp-fill { height: auto; }
+  .pp-fixed { table-layout: fixed; }
+  .pp-fixed td, .pp-fixed th { overflow-wrap: break-word; }
+  .pp-fixed th { padding: 1.5mm 1.5mm; font-size: 8pt; letter-spacing: 0; text-transform: none; }
+  .pp-fixed td { padding: 1.2mm 2mm; }
+  .pp-fixed td.r, .pp-fixed th.r { padding-right: 2mm; }
+  .pp-fixed td b { font-size: 9.5pt; }
+  .pp-fixed .pp-small { font-size: 7.5pt; }
+  .pp-fixed td > .pp-small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pp-dense .pp-table td { padding: 1mm 1.8mm; }
+  .pp-dense .pp-table .num-big { font-size: 10.5pt; }
+  .pp-dense .pp-chips .pp-chip { padding: 1mm 2.5mm; }
+  .pp-denser { gap: 2.5mm; font-size: 9.5pt; }
+  .pp-denser .pp-table td { padding: .6mm 1.5mm; }
+  .pp-denser .pp-fixed td b { font-size: 8.5pt; }
+  .pp-denser .pp-table .num-big { font-size: 9.5pt; }
+  .pp-densest .pp-fixed .pp-small { display: none; }
+  .pp-densest .pp-lines td { padding: 1.2mm 2mm; }
+  .pp-chips { display: flex; flex-wrap: wrap; gap: 2.5mm; }
+  .pp-chip { border: 0.3mm solid var(--line); border-radius: 1.5mm; padding: 1.5mm 3mm; background: var(--soft); display: flex; gap: 2.5mm; align-items: baseline; }
+  .pp-chip > span { font-size: 8.5pt; color: #4a5560; } .pp-chip > b { font-size: 11pt; }
+  .pp-box.pp-grow { display: flex; flex-direction: column; }
+  .pp-ruled { flex: 1 1 auto; min-height: 8mm; background: repeating-linear-gradient(#fff 0 7.5mm, var(--line) 7.5mm 7.8mm); }
+  .pp-sign { display: grid; grid-template-columns: 1fr 62mm; gap: 4mm; }
+  .pp-stamp { min-height: 38mm; }
+  .pp-field { display: flex; align-items: flex-end; gap: 3mm; height: 8mm; border-bottom: 0.3mm solid var(--ink); }
+  .pp-field > span { font-size: 8.5pt; color: #4a5560; padding-bottom: .8mm; }
+  .pp-fields2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8mm; }
+  .pp-sign2 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8mm; }
+  .pp-foot { display: flex; justify-content: space-between; gap: 6mm; padding-top: 2mm; border-top: 0.3mm solid var(--line); font-size: 7.5pt; color: #66717d; }
+  .pp-foot > span:last-child { white-space: nowrap; text-align: right; }
+  .pp-meta .pp-kv > b { white-space: nowrap; }
   details.panel > summary { list-style: none; }
   details.panel > summary::-webkit-details-marker { display: none; }
   details.panel > summary::before { content: '▸'; color: var(--muted); }
@@ -162,9 +233,7 @@
   @media print {
     body.printing-doc > *:not(#printdoc) { display: none !important; }
     body.printing-doc #printdoc { display: block; }
-    .pd-page { page-break-after: always; break-after: page; }
-    .pd-page:last-child { page-break-after: auto; break-after: auto; }
-    @page { size: A4; margin: 12mm; }
+    body.printing-doc { margin: 0 !important; padding: 0 !important; background: #fff !important; }
   }
   .xscroll { overflow-x: auto; max-width: 100%; }
   .seg.schnav { max-width: 100%; overflow-x: auto; }
@@ -177,7 +246,12 @@
     main { padding: 0; max-width: none; }
     .stockgrid { max-height: none; overflow: visible; border: none; }
     .stockgrid .stick, .stockgrid thead th, .stockgrid tfoot th { position: static; }
-    body { background: #fff; font-size: 11px; }
+    body { background: #fff; font-size: 11px; margin: 0; }
+    /* No browser date / title / address / page number on any printout: the page has no margin of its own, the content
+       carries it (repeated on every page by box-decoration-break). */
+    @page { size: A4; margin: 0; }
+    @page land { size: A4 landscape; margin: 0; }
+    body:not(.printing-doc) main { padding: 10mm 12mm !important; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
   }
   .subtabs.inpanel { margin: 0; padding: 0 8px; background: #fafbfa; }
   .tabbar { display: flex; gap: 10px; align-items: center; padding: 10px 14px; border-bottom: 1px solid var(--line); }
