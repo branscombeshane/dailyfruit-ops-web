@@ -1,0 +1,884 @@
+/* Schools feeding scheme (4 Dec 2026). A separate section: the department's quarterly schedules per contractor, the
+ * week's products and prices, packing / driver lists, delivery notes on the contractor's letterhead, swaps, signed notes
+ * back (photos) and the invoices (goods + delivery) made on the Thursday / Friday before the delivery week.
+ * Uses the helpers in app.js (h, q, sb, dialog, field, tile, toast, money, niceDate, addDays, isoToday). */
+'use strict';
+
+const SCH_CATS = [['fruit', 'Fruit'], ['green', 'Green veg'], ['yellow', 'Yellow veg'], ['carrots', 'Carrots'], ['onions', 'Onions']];
+const SCH_SUBS = [['week', 'Week'], ['schools', 'Schools'], ['routes', 'Routes'], ['contractors', 'Contractors'], ['products', 'Products'], ['import', 'Import schedule']];
+const SCH_DAYS = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const DEPT_NAME = 'GAUTENG DEPARTMENT OF EDUCATION';
+const DEPT_ADDRESS = '111 COMMISSIONER STREET, JOHANNESBURG';
+
+function canSchools() { return !!(state.me && state.me.active && (state.me.is_admin || state.me.schools)); }
+const schNum = (n) => Number(n || 0).toLocaleString('en-ZA', { maximumFractionDigits: 2 });
+const schPlural = (n, one, many) => `${schNum(n)} ${n === 1 ? one : (many || one + 's')}`;
+function schQty(l) {
+  if (l.bags != null) return `${schPlural(Number(l.bags), 'bag')} (${schNum(l.quantity)} kg)`;
+  return l.unit === 'each' ? schNum(l.quantity) : `${schNum(l.quantity)} kg`;
+}
+const schShortQty = (l) => (l.bags != null ? schNum(l.bags) : schNum(l.quantity));
+const schDeliveryDate = (weekStart, route) => (route ? addDays(weekStart, route.weekday - 1) : null);
+const schCleanName = (s) => String(s == null ? '' : s).replace(/[​-‍﻿]/g, '').replace(/ /g, ' ').replace(/\s+/g, ' ').trim();
+function schWeekTitle(w) { return w ? `Week ${w.week_no || '?'} · ${niceDate(w.week_start)} – ${niceDate(addDays(w.week_start, 4))}` : ''; }
+
+async function viewSchools(main) {
+  if (!canSchools()) { main.replaceChildren(h('div', { class: 'empty' }, 'You do not have access to Schools. An admin can switch it on under Users.')); return; }
+  const sub = state.schoolsSub || 'week';
+  const nav = h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Schools'),
+    h('span', { class: 'seg schnav' }, SCH_SUBS.map(([k, label]) => h('button', { class: sub === k ? 'primary' : '', onclick: () => { state.schoolsSub = k; renderTab(); } }, label))));
+  const view = { week: schWeekView, schools: schSchoolsView, routes: schRoutesView, contractors: schContractorsView, products: schProductsView, import: schImportView }[sub] || schWeekView;
+  await view(main, nav);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Shared data
+// ------------------------------------------------------------------------------------------------
+async function schBase() {
+  const [weeks, schools, routes, contractors, products] = await Promise.all([
+    q(sb.from('school_weeks').select('*').order('week_start')),
+    q(sb.from('schools').select('*').order('name')),
+    q(sb.from('school_routes').select('*').order('weekday').order('name')),
+    q(sb.from('school_contractors').select('*').order('name')),
+    q(sb.from('school_products').select('*').order('category').order('name')),
+  ]);
+  return { weeks, schools, routes, contractors, products,
+    school: new Map(schools.map((s) => [s.id, s])), route: new Map(routes.map((r) => [r.id, r])),
+    contractor: new Map(contractors.map((c) => [c.id, c])), product: new Map(products.map((p) => [p.id, p])) };
+}
+const conName = (c) => (c ? c.short_name || c.name : 'No contractor');
+
+async function schWeekData(base, weekId) {
+  const [sched, lines, invLines, wprods, proof, invoices] = await Promise.all([
+    q(sb.from('school_schedule').select('*').eq('week_id', weekId).range(0, 4999)),
+    q(sb.from('school_delivery_lines').select('*').eq('week_id', weekId).range(0, 9999)),
+    q(sb.from('school_invoice_lines').select('*').eq('week_id', weekId).order('ord')),
+    q(sb.from('school_week_products').select('*').eq('week_id', weekId)),
+    q(sb.from('school_proof').select('*').eq('week_id', weekId)),
+    q(sb.from('school_invoices').select('*').eq('week_id', weekId)),
+  ]);
+  const week = base.weeks.find((w) => w.id === weekId);
+  const bySchool = new Map();
+  for (const sc of sched) bySchool.set(sc.school_id, { sc, school: base.school.get(sc.school_id), lines: [] });
+  for (const l of lines) {
+    if (!bySchool.has(l.school_id)) bySchool.set(l.school_id, { sc: null, school: base.school.get(l.school_id), lines: [] });
+    bySchool.get(l.school_id).lines.push(l);
+  }
+  for (const v of bySchool.values()) v.lines.sort((a, b) => a.ord - b.ord || String(a.product).localeCompare(b.product));
+  const proofBy = new Map(proof.map((p) => [p.school_id, p]));
+  return { week, sched, lines, invLines, wprods, proof, proofBy, invoices, bySchool };
+}
+
+// Schools of the week grouped by route (route order = weekday, then name), stops in order.
+function schByRoute(base, d) {
+  const groups = new Map();
+  for (const v of d.bySchool.values()) {
+    const rid = (v.school && v.school.route_id) || 0;
+    if (!groups.has(rid)) groups.set(rid, []);
+    groups.get(rid).push(v);
+  }
+  const order = [...groups.keys()].sort((a, b) => {
+    const ra = base.route.get(a), rb = base.route.get(b);
+    if (!ra) return 1; if (!rb) return -1;
+    return ra.weekday - rb.weekday || ra.name.localeCompare(rb.name);
+  });
+  return order.map((rid) => ({ route: base.route.get(rid) || null,
+    list: groups.get(rid).sort((a, b) => ((a.school && a.school.stop) ?? 999) - ((b.school && b.school.stop) ?? 999)
+      || String(a.school && a.school.name).localeCompare(String(b.school && b.school.name))) }));
+}
+
+// ------------------------------------------------------------------------------------------------
+// Week
+// ------------------------------------------------------------------------------------------------
+async function schWeekView(main, nav) {
+  const base = await schBase();
+  if (!base.weeks.length) {
+    main.replaceChildren(nav, h('div', { class: 'empty' }, 'No schedule yet. ', h('button', { class: 'primary', onclick: () => { state.schoolsSub = 'import'; renderTab(); } }, 'Import a schedule')));
+    return;
+  }
+  if (!base.weeks.some((w) => w.id === state.schoolWeek)) {
+    const today = isoToday();
+    const cur = base.weeks.find((w) => addDays(w.week_start, 6) >= today) || base.weeks[base.weeks.length - 1];
+    state.schoolWeek = cur.id;
+  }
+  const idx = base.weeks.findIndex((w) => w.id === state.schoolWeek);
+  const d = await schWeekData(base, state.schoolWeek);
+  const w = d.week;
+  const go = (n) => { const x = base.weeks[idx + n]; if (x) { state.schoolWeek = x.id; renderTab(); } };
+  const weekSel = h('select', { onchange: (e) => { state.schoolWeek = Number(e.target.value); renderTab(); } },
+    base.weeks.map((x) => h('option', { value: x.id, selected: x.id === w.id }, `Week ${x.week_no || '?'} · ${x.label || niceDate(x.week_start)}`)));
+  const thu = addDays(w.week_start, -4), fri = addDays(w.week_start, -3);
+  const bar = h('div', { class: 'toolbar' }, h('button', { onclick: () => go(-1), disabled: idx <= 0 }, '‹'), weekSel,
+    h('button', { onclick: () => go(1), disabled: idx >= base.weeks.length - 1 }, '›'),
+    h('span', { class: 'muted' }, `Delivery ${niceDate(w.week_start)} – ${niceDate(addDays(w.week_start, 4))} · invoice on ${niceDate(thu)} / ${niceDate(fri)}`),
+    w.quarter ? h('span', { class: 'badge' }, w.quarter) : null);
+
+  const inWeek = [...d.bySchool.values()].filter((v) => v.sc);
+  const learners = inWeek.reduce((s, v) => s + (v.sc.learners || 0), 0);
+  const goods = d.invLines.reduce((s, l) => s + Number(l.amount || 0), 0);
+  const costs = d.invLines.reduce((s, l) => s + Number(l.cost_amount || 0), 0);
+  const noCost = d.invLines.some((l) => l.cost_amount == null || (Number(l.cost_amount) === 0 && Number(l.quantity) > 0));
+  const delSchools = schDeliverySchools(d);
+  let delTotal = 0, delMissing = false;
+  for (const [cid, n] of delSchools) { const c = base.contractor.get(cid); if (c && c.delivery_fee != null) delTotal += n * Number(c.delivery_fee); else delMissing = true; }
+  const signed = inWeek.filter((v) => { const p = d.proofBy.get(v.school.id); return p && p.photo_path; }).length;
+  const changes = d.lines.filter((l) => l.changed);
+  const changedSchools = new Set(changes.map((l) => l.school_id)).size;
+
+  const tiles = h('div', { class: 'tiles' },
+    tile('Schools', schNum(inWeek.length), () => schSchoolsDialog(base, d, 'Schools this week', inWeek)),
+    tile('Learners', schNum(learners), () => schSchoolsDialog(base, d, 'Learners per school', inWeek)),
+    tile('Goods invoices', money(goods), () => schInvoicesDialog(base, d)),
+    tile('Delivery invoices', delMissing ? money(delTotal) + ' *' : money(delTotal), () => schInvoicesDialog(base, d), delMissing ? 'warn' : ''),
+    tile('Profit on goods' + (noCost ? ' *' : ''), money(goods - costs), () => schInvoicesDialog(base, d), noCost ? 'warn' : ''),
+    tile('Signed notes back', `${signed} / ${inWeek.length}`, () => schProofDialog(base, d, inWeek), signed < inWeek.length && w.week_start < isoToday() ? 'warn' : ''),
+    tile('Swaps / shortages', schNum(changedSchools), () => schChangesDialog(base, d, changes)));
+
+  const actions = h('div', { class: 'toolbar' },
+    h('button', { onclick: () => schInvoicesDialog(base, d) }, '🧾 Invoices'),
+    h('button', { onclick: () => schPrintPacking(base, d) }, '📦 Packing list'),
+    h('button', { onclick: () => schPrintChooser(base, d, 'drivers') }, '🚚 Driver lists'),
+    h('button', { onclick: () => schPrintChooser(base, d, 'notes') }, '📄 Delivery notes'),
+    h('span', { class: 'spacer' }),
+    delMissing ? h('span', { class: 'warntext' }, '* set each contractor\'s delivery fee under Contractors') : null,
+    noCost && !delMissing ? h('span', { class: 'warntext' }, '* a product has no cost price') : null);
+
+  const cats = SCH_CATS.filter(([c]) => inWeek.some((v) => Number(v.sc[c]) > 0));
+  const wp = new Map(d.wprods.map((x) => [x.category, x]));
+  const colName = (c) => { const x = wp.get(c); const p = x && base.product.get(x.product_id); return p ? p.name + (p.bag_size ? ' (bags)' : '') : SCH_CATS.find((k) => k[0] === c)[1]; };
+  const panels = schByRoute(base, d).map((g) => {
+    const date = g.route ? schDeliveryDate(w.week_start, g.route) : null;
+    const tot = {};
+    return h('div', { class: 'panel' }, h('div', { class: 'head' }, g.route ? `${SCH_DAYS[g.route.weekday]} · ${g.route.name}` : 'No route',
+      h('span', { class: 'muted' }, [date ? niceDate(date) : 'give these schools a route under Schools', g.route && g.route.driver ? ' · ' + g.route.driver : '', ` · ${schPlural(g.list.length, 'school')}`].join('')),
+      h('span', { class: 'spacer' }), g.route ? h('button', { onclick: () => schPrintDrivers(base, d, [g]) }, '🚚 Driver list') : null,
+      g.route ? h('button', { onclick: () => schPrintNotes(base, d, g.list) }, '📄 Notes') : null),
+    h('table', {}, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, 'Stop'), h('th', {}, 'School'), h('th', { class: 'hide-sm' }, 'Contractor'),
+      h('th', { class: 'num hide-sm' }, 'Learners'), cats.map(([c]) => h('th', { class: 'num' }, colName(c))), h('th', {}, 'Changes'), h('th', {}, 'Signed note'))),
+    h('tbody', {}, g.list.map((v) => {
+      const p = d.proofBy.get(v.school.id);
+      const extra = v.lines.filter((l) => l.changed);
+      return h('tr', { class: 'click', onclick: () => schSchoolWeek(base, d, v) },
+        h('td', { class: 'num' }, v.school.stop ?? '–'), h('td', {}, v.school.name, !v.sc ? h('span', { class: 'badge manual' }, 'not on the schedule') : null),
+        h('td', { class: 'hide-sm' }, conName(base.contractor.get(v.sc ? v.sc.contractor_id : v.school.contractor_id))),
+        h('td', { class: 'num hide-sm' }, v.sc ? schNum(v.sc.learners) : ''),
+        cats.map(([c]) => {
+          const x = wp.get(c);
+          const l = x && v.lines.find((y) => y.product_id === x.product_id);
+          if (l) tot[c] = (tot[c] || 0) + Number(l.bags != null ? l.bags : l.quantity);
+          return h('td', { class: 'num' + (l && l.changed ? ' warntext' : '') }, l ? schShortQty(l) : '–');
+        }),
+        h('td', {}, extra.length ? extra.map((l) => h('div', { class: 'small warntext' }, `${l.product}: ${schQty(l)}`)) : h('span', { class: 'muted' }, '')),
+        h('td', {}, p && p.photo_path ? h('span', { class: 'badge green' }, '✓ back') : p && p.delivered ? h('span', { class: 'badge' }, 'delivered') : h('span', { class: 'muted' }, '–')));
+    })),
+    h('tfoot', {}, h('tr', {}, h('th', {}), h('th', {}, 'Total'), h('th', { class: 'hide-sm' }), h('th', { class: 'num hide-sm' }, schNum(g.list.reduce((s, v) => s + (v.sc ? v.sc.learners || 0 : 0), 0))),
+      cats.map(([c]) => h('th', { class: 'num' }, schNum(tot[c] || 0))), h('th', {}), h('th', {})))));
+  });
+
+  main.replaceChildren(nav, bar, tiles, schWeekProducts(base, d), actions, ...panels);
+}
+
+// Schools per contractor that get a delivery this week (for the delivery invoice).
+function schDeliverySchools(d) {
+  const m = new Map();
+  for (const v of d.bySchool.values()) {
+    if (!v.sc) continue;
+    if (!(Number(v.sc.fruit) + Number(v.sc.green) + Number(v.sc.yellow) + Number(v.sc.carrots) + Number(v.sc.onions) > 0)) continue;
+    m.set(v.sc.contractor_id, (m.get(v.sc.contractor_id) || 0) + 1);
+  }
+  return m;
+}
+
+// The week's product and price per category.
+function schWeekProducts(base, d) {
+  const wp = new Map(d.wprods.map((x) => [x.category, x]));
+  const rows = SCH_CATS.map(([c, label]) => {
+    const cur = wp.get(c);
+    const opts = base.products.filter((p) => p.category === c && (p.active || (cur && cur.product_id === p.id)));
+    const sel = h('select', {}, h('option', { value: '' }, '– choose –'), opts.map((p) => h('option', { value: p.id, selected: cur && cur.product_id === p.id }, p.name)));
+    const price = h('input', { type: 'number', step: '0.01', min: 0, style: 'width:90px', value: cur && cur.price != null ? cur.price : '' });
+    const cost = h('input', { type: 'number', step: '0.0001', min: 0, style: 'width:90px', value: cur && cur.cost != null ? Number(cur.cost) : '' });
+    sel.addEventListener('change', () => { const p = base.product.get(Number(sel.value)); if (p) { price.value = p.price ?? ''; cost.value = p.cost != null ? Number(p.cost) : ''; } });
+    const totalQty = d.invLines.filter((l) => l.category === c).reduce((s, l) => s + Number(l.quantity), 0);
+    const unit = (cur && base.product.get(cur.product_id) || {}).unit === 'each' ? '' : ' kg';
+    return { c, sel, price, cost, row: h('tr', {}, h('td', {}, label), h('td', {}, sel), h('td', { class: 'num' }, totalQty ? schNum(totalQty) + unit : '–'),
+      h('td', {}, 'R ', price), h('td', { class: 'hide-sm' }, 'R ', cost)) };
+  });
+  const save = async (btn) => {
+    if (d.invoices.length && !confirm('Invoices for this week are already recorded. Change the products / prices anyway?')) return;
+    btn.disabled = true;
+    try {
+      const up = rows.filter((r) => r.sel.value).map((r) => ({ week_id: d.week.id, category: r.c, product_id: Number(r.sel.value),
+        price: r.price.value === '' ? null : Number(r.price.value), cost: r.cost.value === '' ? null : Number(r.cost.value) }));
+      if (up.length) await q(sb.from('school_week_products').upsert(up, { onConflict: 'week_id,category' }));
+      const gone = rows.filter((r) => !r.sel.value).map((r) => r.c);
+      if (gone.length) await q(sb.from('school_week_products').delete().eq('week_id', d.week.id).in('category', gone));
+      toast('Saved'); renderTabKeepScroll();
+    } catch (err) { fail(err); } finally { btn.disabled = false; }
+  };
+  return h('details', { class: 'panel', open: d.wprods.length < 5 || null },
+    h('summary', { class: 'head', style: 'cursor:pointer' }, 'Products and prices this week',
+      h('span', { class: 'muted' }, ' · ' + SCH_CATS.map(([c]) => { const x = wp.get(c); const p = x && base.product.get(x.product_id); return p ? `${p.name} ${money(x.price)}` : null; }).filter(Boolean).join(' · '))),
+    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', {}, 'Product'), h('th', { class: 'num' }, 'On the schedule'), h('th', {}, 'Selling price (excl. VAT)'), h('th', { class: 'hide-sm' }, 'Cost price'))),
+      h('tbody', {}, rows.map((r) => r.row))),
+    h('div', { class: 'pad', style: 'display:flex;gap:8px;align-items:center' }, h('button', { class: 'primary', onclick: (e) => save(e.target) }, 'Save products and prices'),
+      h('span', { class: 'muted' }, 'Prices are kept with this week; a new week starts with the prices under Products.')));
+}
+
+function schSchoolsDialog(base, d, title, list) {
+  const sorted = [...list].sort((a, b) => a.school.name.localeCompare(b.school.name));
+  const dlg = dialog(title, h('div', { class: 'dlist' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'School'), h('th', {}, 'Contractor'), h('th', {}, 'Type'), h('th', { class: 'num' }, 'Learners'), h('th', {}, 'Route'))),
+    h('tbody', {}, sorted.map((v) => h('tr', { class: 'click', onclick: () => { dlg.close(); schSchoolWeek(base, d, v); } }, h('td', {}, v.school.name),
+      h('td', {}, conName(base.contractor.get(v.sc.contractor_id))), h('td', {}, v.school.phase || ''), h('td', { class: 'num' }, schNum(v.sc.learners)),
+      h('td', {}, (base.route.get(v.school.route_id) || {}).name || '–')))),
+    h('tfoot', {}, h('tr', {}, h('th', {}, `${sorted.length} schools`), h('th', {}), h('th', {}), h('th', { class: 'num' }, schNum(sorted.reduce((s, v) => s + (v.sc.learners || 0), 0))), h('th', {}))))),
+  [{ label: 'Close' }]);
+  dlg.classList.add('wide');
+}
+
+function schChangesDialog(base, d, changes) {
+  const dlg = dialog('Swaps and shortages this week', changes.length ? h('div', { class: 'dlist' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'School'), h('th', {}, 'Product'), h('th', {}, 'Planned'), h('th', {}, 'Delivering'), h('th', {}, 'Note'))),
+    h('tbody', {}, changes.map((l) => { const v = d.bySchool.get(l.school_id);
+      return h('tr', { class: 'click', onclick: () => { dlg.close(); schSchoolWeek(base, d, v); } }, h('td', {}, v.school.name), h('td', {}, l.product),
+        h('td', {}, l.planned_qty != null ? schQty({ quantity: l.planned_qty, bags: l.planned_bags, unit: l.unit }) : 'not planned'), h('td', { class: 'warntext' }, schQty(l)), h('td', {}, l.note || '')); }))))
+    : h('p', { class: 'muted' }, 'No changes this week. Tap a school to enter a swap or shortage.'), [{ label: 'Close' }]);
+  dlg.classList.add('wide');
+}
+
+function schProofDialog(base, d, inWeek) {
+  const rows = [...inWeek].sort((a, b) => a.school.name.localeCompare(b.school.name));
+  const dlg = dialog('Signed delivery notes', h('div', { class: 'dlist' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'School'), h('th', {}, 'Route'), h('th', {}, 'Status'))),
+    h('tbody', {}, rows.map((v) => { const p = d.proofBy.get(v.school.id);
+      return h('tr', { class: 'click', onclick: () => { dlg.close(); schSchoolWeek(base, d, v); } }, h('td', {}, v.school.name), h('td', {}, (base.route.get(v.school.route_id) || {}).name || '–'),
+        h('td', {}, p && p.photo_path ? h('span', { class: 'badge green' }, '✓ signed note back') : p && p.delivered ? h('span', { class: 'badge' }, 'delivered, no photo yet') : h('span', { class: 'warntext' }, 'not back'))); })))),
+  [{ label: 'Close' }]);
+  dlg.classList.add('wide');
+}
+
+// One school in the week: what goes, swaps, signed note.
+function schSchoolWeek(base, d, v) {
+  const s = v.school, w = d.week, route = base.route.get(s.route_id);
+  const date = schDeliveryDate(w.week_start, route);
+  const proof = d.proofBy.get(s.id) || {};
+  const rows = v.lines.map((l) => {
+    const p = base.product.get(l.product_id) || {};
+    const inp = h('input', { type: 'number', min: 0, step: p.bag_size ? '1' : '0.01', style: 'width:90px',
+      value: p.bag_size ? (l.bags ?? 0) : Number(l.quantity) });
+    const note = h('input', { value: l.note || '', placeholder: 'note', style: 'width:100%' });
+    return { l, p, inp, note };
+  });
+  const tbody = h('tbody');
+  const draw = () => tbody.replaceChildren(...rows.map((r) => h('tr', {}, h('td', {}, r.l.product || r.p.name),
+    h('td', { class: 'muted' }, r.l.planned_qty != null ? schQty({ quantity: r.l.planned_qty, bags: r.l.planned_bags, unit: r.l.unit }) : 'extra'),
+    h('td', {}, r.inp, ' ', r.p.bag_size ? `bags of ${schNum(r.p.bag_size)} ${r.p.unit === 'each' ? '' : 'kg'}` : (r.p.unit === 'each' ? 'each' : 'kg')),
+    h('td', {}, r.note))));
+  draw();
+  const addSel = h('select', {}, h('option', { value: '' }, '+ Add a product (swap)'),
+    base.products.filter((p) => p.active && !rows.some((r) => r.p.id === p.id)).map((p) => h('option', { value: p.id }, p.name)));
+  addSel.addEventListener('change', () => {
+    const p = base.product.get(Number(addSel.value)); if (!p) return;
+    rows.push({ l: { product_id: p.id, product: p.name, unit: p.unit, planned_qty: null, quantity: 0, bags: null }, p,
+      inp: h('input', { type: 'number', min: 0, step: p.bag_size ? '1' : '0.01', style: 'width:90px', value: '' }),
+      note: h('input', { value: '', placeholder: 'note', style: 'width:100%' }) });
+    addSel.querySelector(`option[value="${p.id}"]`).remove(); addSel.value = ''; draw();
+  });
+  const delivered = h('input', { type: 'checkbox', checked: !!proof.delivered });
+  const recBy = h('input', { value: proof.received_by || '', placeholder: 'name on the note' });
+  const pnote = h('input', { value: proof.note || '' });
+  const file = h('input', { type: 'file', accept: 'image/*,application/pdf', capture: 'environment' });
+  const photoBox = h('div', { class: 'muted' }, proof.photo_path ? 'Loading photo…' : 'No photo yet.');
+  if (proof.photo_path) schShowFile(photoBox, proof.photo_path);
+
+  const body = h('div', {},
+    h('div', { class: 'winfo' },
+      h('div', {}, h('b', {}, s.name), ` · EMIS ${s.emis} · ${s.phase || ''} · ${schNum(v.sc ? v.sc.learners : s.learners)} learners`),
+      h('div', { class: 'muted' }, conName(base.contractor.get(v.sc ? v.sc.contractor_id : s.contractor_id)), ' · ',
+        route ? `${route.name}, stop ${s.stop ?? '?'} · ${niceDate(date)}` : 'no route yet', s.address ? ' · ' + s.address : ''),
+      s.map_url ? h('a', { href: s.map_url, target: '_blank', rel: 'noopener' }, 'Map') : null),
+    h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'What goes (change a number for a swap or shortage)'),
+      h('div', { class: 'xscroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Product'), h('th', {}, 'Schedule'), h('th', {}, 'Delivering'), h('th', {}, 'Note'))), tbody)), h('div', { style: 'margin-top:8px' }, addSel)),
+    h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Signed delivery note'),
+      h('label', { class: 'muted' }, delivered, ' delivered'), h('div', { class: 'grid2', style: 'margin-top:8px' }, field('Received by', recBy), field('Note', pnote)),
+      h('div', { style: 'margin-top:8px' }, field(proof.photo_path ? 'Replace the photo / scan' : 'Photo or scan of the signed note', file)), photoBox));
+
+  const dlg = dialog(s.name, body, [
+    { label: 'Close' },
+    { label: '📄 Delivery note', run: () => { schPrintNotes(base, d, [v]); return false; } },
+    { label: 'Save', class: 'primary', run: async () => {
+      // Swaps: a row equal to the plan with no note is not a change.
+      const ups = [], dels = [];
+      for (const r of rows) {
+        const n = r.inp.value === '' ? 0 : Number(r.inp.value);
+        if (n < 0) throw new Error('Quantities cannot be negative');
+        const qty = r.p.bag_size ? n * Number(r.p.bag_size) : n;
+        const same = r.l.planned_qty != null && (r.p.bag_size ? n === Number(r.l.planned_bags) : qty === Number(r.l.planned_qty));
+        if (same && !r.note.value.trim()) dels.push(r.p.id);
+        else if (r.l.planned_qty == null && qty === 0) dels.push(r.p.id);
+        else ups.push({ week_id: w.id, school_id: s.id, product_id: r.p.id, quantity: same ? Number(r.l.planned_qty) : qty, note: r.note.value.trim() || null });
+      }
+      if (dels.length) await q(sb.from('school_changes').delete().eq('week_id', w.id).eq('school_id', s.id).in('product_id', dels));
+      if (ups.length) await q(sb.from('school_changes').upsert(ups, { onConflict: 'week_id,school_id,product_id' }));
+      let photo = proof.photo_path || null;
+      if (file.files[0]) {
+        photo = await schUpload(file.files[0], `proof/${w.week_start}/${s.id}-${Date.now()}`);
+        if (proof.photo_path) sb.storage.from('schools').remove([proof.photo_path]).catch(() => {});
+      }
+      await q(sb.from('school_proof').upsert({ week_id: w.id, school_id: s.id, delivered: delivered.checked || !!photo, received_by: recBy.value.trim() || null,
+        note: pnote.value.trim() || null, photo_path: photo, updated_at: new Date().toISOString() }, { onConflict: 'week_id,school_id' }));
+      toast('Saved'); renderTabKeepScroll();
+    } }]);
+  dlg.classList.add('wide');
+}
+
+// Photos are made smaller before upload (a phone photo is 3-6 MB); PDFs go as they are.
+async function schUpload(f, pathNoExt) {
+  let blob = f, ext = (f.name.split('.').pop() || 'bin').toLowerCase();
+  if (f.type.startsWith('image/') && window.createImageBitmap) {
+    try {
+      const bmp = await createImageBitmap(f);
+      const k = Math.min(1, 1800 / Math.max(bmp.width, bmp.height));
+      const cv = document.createElement('canvas'); cv.width = Math.round(bmp.width * k); cv.height = Math.round(bmp.height * k);
+      cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+      blob = await new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.82)); ext = 'jpg';
+    } catch (e) { blob = f; }
+  }
+  const path = `${pathNoExt}.${ext}`;
+  await q(sb.storage.from('schools').upload(path, blob, { contentType: blob.type || f.type || 'application/octet-stream', upsert: true }));
+  return path;
+}
+async function schSignedUrl(path) {
+  if (!path) return null;
+  schSignedUrl.cache = schSignedUrl.cache || new Map();
+  const hit = schSignedUrl.cache.get(path);
+  if (hit && hit.until > Date.now()) return hit.url;
+  const r = await q(sb.storage.from('schools').createSignedUrl(path, 3600));
+  schSignedUrl.cache.set(path, { url: r.signedUrl, until: Date.now() + 50 * 60000 });
+  return r.signedUrl;
+}
+async function schShowFile(box, path) {
+  try {
+    const url = await schSignedUrl(path);
+    box.replaceChildren(/\.pdf$/i.test(path) ? h('a', { href: url, target: '_blank', rel: 'noopener' }, 'Open the scan (PDF)')
+      : h('a', { href: url, target: '_blank', rel: 'noopener' }, h('img', { src: url, alt: 'Signed delivery note', style: 'max-width:100%;max-height:320px;border:1px solid var(--line);border-radius:6px;margin-top:8px' })));
+  } catch (err) { box.textContent = 'Could not load the photo: ' + (err.message || err); }
+}
+
+// ------------------------------------------------------------------------------------------------
+// Invoices
+// ------------------------------------------------------------------------------------------------
+function schInvoicesDialog(base, d) {
+  const w = d.week;
+  const delSchools = schDeliverySchools(d);
+  const cons = [...new Set([...d.invLines.map((l) => l.contractor_id), ...delSchools.keys()])].map((id) => base.contractor.get(id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+  const inv = (cid, kind) => d.invoices.find((x) => x.contractor_id === cid && x.kind === kind) || {};
+  const inputs = [];
+  const sections = cons.map((c) => {
+    const lines = d.invLines.filter((l) => l.contractor_id === c.id);
+    const goods = lines.reduce((s, l) => s + Number(l.amount), 0), cost = lines.reduce((s, l) => s + Number(l.cost_amount || 0), 0);
+    const nSch = delSchools.get(c.id) || 0, fee = c.delivery_fee != null ? Number(c.delivery_fee) : null;
+    const mk = (kind, total) => {
+      const x = inv(c.id, kind);
+      const num = h('input', { value: x.sage_number || '', placeholder: 'Sage invoice no.', style: 'width:130px' });
+      const date = h('input', { type: 'date', value: x.invoice_date || addDays(w.week_start, -4) });
+      inputs.push({ c, kind, total, num, date, had: !!x.id });
+      return h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px' }, h('span', { class: 'muted' }, 'Made in Sage:'), num, date,
+        x.sage_number ? h('span', { class: 'badge green' }, '✓ ' + x.sage_number) : null);
+    };
+    return h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, c.name, c.sage_customer ? h('span', { class: 'muted' }, ' · Sage: ' + c.sage_customer) : null),
+      h('b', {}, 'Goods invoice'),
+      h('div', { class: 'xscroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Description'), h('th', { class: 'num' }, 'Quantity'), h('th', { class: 'num' }, 'Excl. price'), h('th', { class: 'num' }, 'Excl. total'), h('th', { class: 'num hide-sm' }, 'Cost'))),
+        h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, l.invoice_desc || l.product), h('td', { class: 'num' }, schNum(l.quantity)), h('td', { class: 'num' }, l.price != null ? money(l.price) : h('span', { class: 'warntext' }, 'no price')),
+          h('td', { class: 'num' }, money(l.amount)), h('td', { class: 'num hide-sm muted' }, l.cost_amount != null ? money(l.cost_amount) : '–')))),
+        h('tfoot', {}, h('tr', {}, h('th', {}, 'Total (VAT 0%)'), h('th', {}), h('th', {}), h('th', { class: 'num' }, money(goods)),
+          h('th', { class: 'num hide-sm' }, cost ? `profit ${money(goods - cost)} (${goods ? Math.round((goods - cost) / goods * 100) : 0}%)` : ''))))),
+      mk('goods', goods),
+      h('div', { style: 'margin-top:12px' }, h('b', {}, 'Delivery invoice: '),
+        fee == null ? h('span', { class: 'warntext' }, `${schPlural(nSch, 'school')} – set ${conName(c)}'s delivery fee under Contractors`)
+          : `${schPlural(nSch, 'school')} × ${money(fee)} = ${money(nSch * fee)}`),
+      mk('delivery', fee == null ? null : nSch * fee));
+  });
+  const dlg = dialog(`Invoices · ${schWeekTitle(w)}`, h('div', {},
+    h('p', { class: 'muted', style: 'margin-top:0' }, `Invoice on ${niceDate(addDays(w.week_start, -4))} or ${niceDate(addDays(w.week_start, -3))}, before the delivery week. Quantities are the department's schedule, rounded per school (onions up, the rest to the nearest whole).`),
+    cons.length ? sections : h('p', { class: 'muted' }, 'Nothing on the schedule this week.')),
+  [{ label: 'Close' },
+    { label: '🖨 Print', run: () => { schPrintInvoices(base, d); return false; } },
+    { label: 'Save invoice numbers', class: 'primary', run: async () => {
+      const up = inputs.filter((x) => x.num.value.trim()).map((x) => ({ week_id: w.id, contractor_id: x.c.id, kind: x.kind, sage_number: x.num.value.trim(),
+        invoice_date: x.date.value || null, total: x.total }));
+      if (up.length) await q(sb.from('school_invoices').upsert(up, { onConflict: 'week_id,contractor_id,kind' }));
+      for (const x of inputs.filter((y) => !y.num.value.trim() && y.had)) {
+        await q(sb.from('school_invoices').delete().eq('week_id', w.id).eq('contractor_id', x.c.id).eq('kind', x.kind));
+      }
+      toast('Saved'); renderTabKeepScroll();
+    } }]);
+  dlg.classList.add('wide');
+}
+
+// ------------------------------------------------------------------------------------------------
+// Printouts (rendered into #printdoc; everything else is hidden while printing)
+// ------------------------------------------------------------------------------------------------
+async function schPrint(pages, title) {
+  document.getElementById('printdoc')?.remove();
+  const box = h('div', { id: 'printdoc' }, pages);
+  document.body.append(box); document.body.classList.add('printing-doc');
+  await Promise.all([...box.querySelectorAll('img')].map((img) => (img.complete ? null : new Promise((res) => { img.onload = res; img.onerror = res; }))));
+  const old = document.title; document.title = title || old;
+  const done = () => { document.body.classList.remove('printing-doc'); box.remove(); document.title = old; window.removeEventListener('afterprint', done); };
+  window.addEventListener('afterprint', done);
+  setTimeout(() => window.print(), 50);
+}
+
+function schPrintChooser(base, d, kind) {
+  const groups = schByRoute(base, d);
+  const opts = [['all', 'All routes']].concat(groups.filter((g) => g.route).map((g) => [String(g.route.id), `${SCH_DAYS[g.route.weekday]} · ${g.route.name} (${g.list.length})`]));
+  if (kind === 'notes') for (const c of base.contractors) if (groups.some((g) => g.list.some((v) => v.sc && v.sc.contractor_id === c.id))) opts.push(['c' + c.id, `All of ${conName(c)}`]);
+  const sel = h('select', {}, opts.map(([v, l]) => h('option', { value: v }, l)));
+  dialog(kind === 'notes' ? 'Print delivery notes' : 'Print driver lists', h('div', {}, field('Which', sel),
+    h('p', { class: 'muted' }, kind === 'notes' ? 'One page per school, on the contractor\'s letterhead.' : 'One page per route, stops in order, with a column for the school to sign.')),
+  [{ label: 'Cancel' }, { label: '🖨 Print', class: 'primary', run: () => {
+    const v = sel.value;
+    let gs = groups.filter((g) => g.route);
+    if (v !== 'all' && !v.startsWith('c')) gs = gs.filter((g) => String(g.route.id) === v);
+    if (kind === 'drivers') schPrintDrivers(base, d, gs);
+    else {
+      let list = (v === 'all' || v.startsWith('c') ? groups : gs).flatMap((g) => g.list);
+      if (v.startsWith('c')) list = list.filter((x) => x.sc && x.sc.contractor_id === Number(v.slice(1)));
+      schPrintNotes(base, d, list);
+    }
+  } }]);
+}
+
+async function schLetterhead(c) {
+  const logo = c.logo_path ? await schSignedUrl(c.logo_path).catch(() => null) : null;
+  return h('div', { class: 'pd-letter' }, logo ? h('img', { class: 'pd-logo', src: logo, alt: '' }) : h('div'),
+    h('div', { class: 'pd-con' }, h('div', { class: 'pd-conname' }, c.name),
+      c.reg_no ? h('div', {}, 'Reg. no. ' + c.reg_no) : null,
+      c.address ? c.address.split('\n').map((x) => h('div', {}, x)) : null,
+      c.contact_person ? h('div', {}, 'Contact: ' + c.contact_person) : null,
+      c.phone ? h('div', {}, 'Tel: ' + c.phone) : null, c.email ? h('div', {}, c.email) : null,
+      c.csd_no ? h('div', {}, 'CSD: ' + c.csd_no) : null, c.bbbee_no ? h('div', {}, 'B-BBEE: ' + c.bbbee_no) : null, c.vat_no ? h('div', {}, 'VAT: ' + c.vat_no) : null));
+}
+
+async function schPrintNotes(base, d, list) {
+  const w = d.week, heads = new Map();
+  const pages = [];
+  for (const v of list) {
+    const c = base.contractor.get(v.sc ? v.sc.contractor_id : v.school.contractor_id) || { name: '' };
+    if (!heads.has(c.id)) heads.set(c.id, await schLetterhead(c));
+    const route = base.route.get(v.school.route_id);
+    const date = schDeliveryDate(w.week_start, route);
+    const lines = v.lines.filter((l) => Number(l.quantity) > 0);
+    const notes = v.lines.filter((l) => l.changed).map((l) => `${l.product}: ${l.planned_qty != null ? 'planned ' + schQty({ quantity: l.planned_qty, bags: l.planned_bags, unit: l.unit }) + ', ' : ''}delivered ${schQty(l)}${l.note ? ' – ' + l.note : ''}`);
+    pages.push(h('section', { class: 'pd-page' }, heads.get(c.id).cloneNode(true), h('div', { class: 'pd-title' }, 'DELIVERY NOTE'),
+      h('table', { class: 'pd-grid' }, h('tbody', {},
+        h('tr', {}, h('th', {}, 'Department'), h('td', {}, DEPT_NAME), h('th', {}, 'School'), h('td', {}, v.school.name)),
+        h('tr', {}, h('th', {}, 'Address'), h('td', {}, DEPT_ADDRESS), h('th', {}, 'School address'), h('td', {}, v.school.address || '')),
+        h('tr', {}, h('th', {}, 'Delivery date'), h('td', {}, date ? niceDate(date) : `Week of ${niceDate(w.week_start)}`), h('th', {}, 'Learners / EMIS'), h('td', {}, `${schNum(v.sc ? v.sc.learners : v.school.learners)} / ${v.school.emis}`)))),
+      h('table', { class: 'pd-lines' }, h('thead', {}, h('tr', {}, h('th', {}, 'Product'), h('th', { class: 'num' }, 'Quantity'), h('th', {}, 'Unit'), h('th', { class: 'num' }, 'Bags'))),
+        h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, String(l.product || '').toUpperCase()), h('td', { class: 'num' }, schNum(l.quantity)), h('td', {}, l.unit === 'each' ? 'EACH' : 'KG'), h('td', { class: 'num' }, l.bags != null ? schNum(l.bags) : ''))))),
+      h('div', { class: 'pd-comments' }, h('b', {}, 'Comments: '), notes.join('; ')),
+      h('div', { class: 'pd-route' }, h('b', {}, 'Route: '), route ? `${route.name} (stop ${v.school.stop ?? '?'})` : ''),
+      h('div', { class: 'pd-sign' }, h('div', {}, h('b', {}, 'GOODS RECEIVED IN GOOD CONDITION'), h('div', { class: 'pd-line' }, 'Name:'), h('div', { class: 'pd-line' }, 'Signature:'), h('div', { class: 'pd-line' }, 'Date:')),
+        h('div', { class: 'pd-stamp' }, 'SCHOOL STAMP'))));
+  }
+  if (!pages.length) { toast('No schools to print', true); return; }
+  schPrint(pages, `Delivery notes ${w.label || w.week_start}`);
+}
+
+function schDriverCols(base, d) {
+  const wp = new Map(d.wprods.map((x) => [x.category, x]));
+  return SCH_CATS.map(([c, label]) => { const x = wp.get(c); const p = x && base.product.get(x.product_id); return p ? { c, p, label: p.name + (p.bag_size ? ' (bags)' : p.unit === 'each' ? '' : ' (kg)') } : null; })
+    .filter((x) => x && d.lines.some((l) => l.product_id === x.p.id));
+}
+
+function schPrintDrivers(base, d, groups) {
+  const w = d.week, cols = schDriverCols(base, d);
+  const pages = groups.map((g) => {
+    const tot = new Map();
+    const date = schDeliveryDate(w.week_start, g.route);
+    return h('section', { class: 'pd-page' }, h('div', { class: 'pd-rhead' }, h('div', {}, h('div', { class: 'pd-title', style: 'text-align:left;margin:0' }, `${g.route.name} – ${SCH_DAYS[g.route.weekday].toUpperCase()}`),
+      h('div', {}, niceDate(date), ' · ', schWeekTitle(w))), h('div', { style: 'text-align:right' }, g.route.driver ? h('div', {}, h('b', {}, 'Drivers: '), g.route.driver) : null, g.route.map_url ? h('div', { class: 'small' }, g.route.map_url) : null)),
+    h('table', { class: 'pd-lines' }, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, '#'), h('th', { style: 'width:34%' }, 'School'), cols.map((x) => h('th', { class: 'num' }, x.label)), h('th', {}, 'Other / changes'), h('th', { style: 'width:18%' }, 'School signature'))),
+      h('tbody', {}, g.list.map((v) => {
+        const other = v.lines.filter((l) => l.changed && !cols.some((x) => x.p.id === l.product_id) && Number(l.quantity) > 0);
+        return h('tr', {}, h('td', { class: 'num' }, v.school.stop ?? ''), h('td', {}, h('b', {}, v.school.name), h('div', { class: 'small' }, v.school.address || '')),
+          cols.map((x) => { const l = v.lines.find((y) => y.product_id === x.p.id); const n = l ? Number(l.bags != null ? l.bags : l.quantity) : 0;
+            tot.set(x.p.id, (tot.get(x.p.id) || 0) + n); return h('td', { class: 'num' }, l && n ? schNum(n) + (l.changed ? ' *' : '') : '–'); }),
+          h('td', { class: 'small' }, other.map((l) => `${l.product} ${schQty(l)}`).join('; ')), h('td'));
+      })),
+      h('tfoot', {}, h('tr', {}, h('th'), h('th', {}, 'TOTAL'), cols.map((x) => h('th', { class: 'num' }, schNum(tot.get(x.p.id) || 0))), h('th'), h('th')))),
+    h('p', { class: 'small' }, '* changed from the schedule (swap or shortage)'));
+  });
+  if (!pages.length) { toast('No routes to print', true); return; }
+  schPrint(pages, `Driver lists ${w.label || w.week_start}`);
+}
+
+function schPrintPacking(base, d) {
+  const w = d.week;
+  const groups = schByRoute(base, d);
+  const days = [...new Set(groups.map((g) => (g.route ? g.route.weekday : 0)))].sort((a, b) => (a || 9) - (b || 9));
+  const pages = days.map((day) => {
+    const gs = groups.filter((g) => (g.route ? g.route.weekday : 0) === day);
+    const prods = new Map();
+    for (const g of gs) for (const v of g.list) for (const l of v.lines) {
+      if (!(Number(l.quantity) > 0)) continue;
+      if (!prods.has(l.product_id)) prods.set(l.product_id, { name: l.product, unit: l.unit, bagged: l.bags != null, ord: l.ord, total: 0, bags: 0, by: new Map() });
+      const p = prods.get(l.product_id);
+      p.total += Number(l.quantity); p.bags += Number(l.bags || 0);
+      const k = g.route ? g.route.id : 0; p.by.set(k, (p.by.get(k) || 0) + Number(l.bags != null ? l.bags : l.quantity));
+    }
+    const list = [...prods.values()].sort((a, b) => a.ord - b.ord || a.name.localeCompare(b.name));
+    return h('section', { class: 'pd-page' }, h('div', { class: 'pd-title', style: 'text-align:left' }, `PACKING LIST – ${day ? SCH_DAYS[day].toUpperCase() + ' ' + niceDate(addDays(w.week_start, day - 1)) : 'NO ROUTE'}`),
+      h('div', {}, schWeekTitle(w)),
+      h('table', { class: 'pd-lines' }, h('thead', {}, h('tr', {}, h('th', {}, 'Product'), h('th', { class: 'num' }, 'Total bags'), h('th', { class: 'num' }, 'Total kg / each'),
+        gs.map((g) => h('th', { class: 'num' }, g.route ? g.route.name : 'No route')))),
+      h('tbody', {}, list.map((p) => h('tr', {}, h('td', {}, h('b', {}, p.name)), h('td', { class: 'num' }, p.bagged ? schNum(p.bags) : ''), h('td', { class: 'num' }, schNum(p.total) + (p.unit === 'each' ? '' : ' kg')),
+        gs.map((g) => h('td', { class: 'num' }, schNum(p.by.get(g.route ? g.route.id : 0) || 0) + (p.bagged ? ' bags' : ''))))))),
+      h('p', { class: 'small' }, 'Bags: whole bags per school (rounded to the nearest, at least 1). Swaps and shortages are included.'));
+  });
+  if (!pages.length) { toast('Nothing to pack this week', true); return; }
+  schPrint(pages, `Packing list ${w.label || w.week_start}`);
+}
+
+function schPrintInvoices(base, d) {
+  const w = d.week, delSchools = schDeliverySchools(d);
+  const cons = [...new Set([...d.invLines.map((l) => l.contractor_id), ...delSchools.keys()])].map((id) => base.contractor.get(id)).filter(Boolean);
+  const pages = cons.map((c) => {
+    const lines = d.invLines.filter((l) => l.contractor_id === c.id);
+    const goods = lines.reduce((s, l) => s + Number(l.amount), 0), n = delSchools.get(c.id) || 0;
+    return h('section', { class: 'pd-page' }, h('div', { class: 'pd-title', style: 'text-align:left' }, `INVOICE DETAILS – ${c.name}`),
+      h('div', {}, schWeekTitle(w), ' · for Sage (Pyroca), not a tax invoice', c.sage_customer ? ' · customer ' + c.sage_customer : ''),
+      h('h3', {}, 'Goods'),
+      h('table', { class: 'pd-lines' }, h('thead', {}, h('tr', {}, h('th', {}, 'Description'), h('th', { class: 'num' }, 'Quantity'), h('th', { class: 'num' }, 'Excl. price'), h('th', { class: 'num' }, 'VAT %'), h('th', { class: 'num' }, 'Excl. total'))),
+        h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, l.invoice_desc || l.product), h('td', { class: 'num' }, schNum(l.quantity)), h('td', { class: 'num' }, money(l.price)), h('td', { class: 'num' }, '0%'), h('td', { class: 'num' }, money(l.amount))))),
+        h('tfoot', {}, h('tr', {}, h('th', {}, 'Total'), h('th'), h('th'), h('th'), h('th', { class: 'num' }, money(goods))))),
+      h('h3', {}, 'Delivery (separate invoice)'),
+      h('p', {}, c.delivery_fee != null ? `${schPlural(n, 'school')} × ${money(c.delivery_fee)} = ${money(n * Number(c.delivery_fee))}` : `${schPlural(n, 'school')} – delivery fee not set`));
+  });
+  schPrint(pages, `Invoices ${w.label || w.week_start}`);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Schools, routes, contractors, products
+// ------------------------------------------------------------------------------------------------
+async function schSchoolsView(main, nav) {
+  const base = await schBase();
+  const search = h('input', { type: 'search', placeholder: 'Search school, EMIS, area…', value: state.schSearch || '', style: 'min-width:240px' });
+  const conSel = h('select', {}, h('option', { value: '' }, 'All contractors'), base.contractors.map((c) => h('option', { value: c.id, selected: String(c.id) === String(state.schCon || '') }, conName(c))));
+  const body = h('tbody');
+  const draw = () => {
+    state.schSearch = search.value; state.schCon = conSel.value;
+    const t = search.value.trim().toLowerCase();
+    const list = base.schools.filter((s) => (!conSel.value || String(s.contractor_id) === conSel.value)
+      && (!t || [s.name, s.emis, s.address, s.district, (base.route.get(s.route_id) || {}).name].join(' ').toLowerCase().includes(t)));
+    body.replaceChildren(...list.map((s) => h('tr', { class: 'click', onclick: () => schEditSchool(base, s) },
+      h('td', {}, s.name, s.active ? null : h('span', { class: 'badge' }, 'inactive')), h('td', { class: 'hide-sm' }, s.emis), h('td', {}, s.phase || ''),
+      h('td', { class: 'num' }, schNum(s.learners)), h('td', {}, conName(base.contractor.get(s.contractor_id))),
+      h('td', {}, (base.route.get(s.route_id) || {}).name || h('span', { class: 'warntext' }, 'no route')), h('td', { class: 'num' }, s.stop ?? ''),
+      h('td', { class: 'hide-sm muted' }, s.address || ''))));
+    count.textContent = `${list.length} of ${base.schools.length}`;
+  };
+  const count = h('span', { class: 'muted' });
+  search.addEventListener('input', debounce(draw, 150)); conSel.addEventListener('change', draw);
+  main.replaceChildren(nav, h('div', { class: 'toolbar' }, search, conSel, count),
+    h('p', { class: 'help muted' }, 'Schools come in with the department\'s schedule (matched by EMIS number). Tap a school for its address, map link, route and stop.'),
+    h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'School'), h('th', { class: 'hide-sm' }, 'EMIS'), h('th', {}, 'Type'), h('th', { class: 'num' }, 'Learners'),
+      h('th', {}, 'Contractor'), h('th', {}, 'Route'), h('th', { class: 'num' }, 'Stop'), h('th', { class: 'hide-sm' }, 'Address'))), body)));
+  draw();
+}
+
+function schEditSchool(base, s) {
+  const f = {
+    name: h('input', { value: s.name }), address: h('input', { value: s.address || '' }), map: h('input', { value: s.map_url || '', placeholder: 'https://maps…' }),
+    phase: h('select', {}, ['Primary', 'Secondary', 'Special'].map((x) => h('option', { selected: s.phase === x }, x))),
+    learners: h('input', { type: 'number', min: 0, value: s.learners ?? '' }),
+    route: h('select', {}, h('option', { value: '' }, '– no route –'), base.routes.map((r) => h('option', { value: r.id, selected: r.id === s.route_id }, `${r.name} (${SCH_DAYS[r.weekday]})`))),
+    stop: h('input', { type: 'number', min: 1, value: s.stop ?? '' }),
+    con: h('select', {}, base.contractors.map((c) => h('option', { value: c.id, selected: c.id === s.contractor_id }, c.name))),
+    notes: h('textarea', { rows: 2 }, s.notes || ''), active: h('input', { type: 'checkbox', checked: s.active }),
+  };
+  dialog(`${s.name} · EMIS ${s.emis}`, h('div', { style: 'display:grid;gap:10px' }, field('Name', f.name), field('Address', f.address), field('Map link', f.map),
+    h('div', { class: 'grid2' }, field('Type', f.phase), field('Learners', f.learners)), h('div', { class: 'grid2' }, field('Route', f.route), field('Stop', f.stop)),
+    field('Contractor', f.con), field('Notes', f.notes), h('label', { class: 'muted' }, f.active, ' active'),
+    h('p', { class: 'muted', style: 'margin:0' }, 'Learners and type are updated by the next schedule import.')),
+  [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
+    if (!f.name.value.trim()) throw new Error('Name is required');
+    await q(sb.from('schools').update({ name: f.name.value.trim(), address: f.address.value.trim() || null, map_url: f.map.value.trim() || null, phase: f.phase.value,
+      learners: f.learners.value === '' ? null : Number(f.learners.value), route_id: f.route.value ? Number(f.route.value) : null,
+      stop: f.stop.value === '' ? null : Number(f.stop.value), contractor_id: Number(f.con.value), notes: f.notes.value.trim() || null, active: f.active.checked }).eq('id', s.id));
+    toast('Saved'); renderTabKeepScroll();
+  } }]);
+}
+
+async function schRoutesView(main, nav) {
+  const base = await schBase();
+  const n = (rid) => base.schools.filter((s) => s.route_id === rid && s.active).length;
+  main.replaceChildren(nav, h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => schEditRoute(base, null) }, '+ Route'), h('span', { class: 'muted' }, 'Tap a route to change its day, driver or the order of its stops.')),
+    h('div', { class: 'panel' }, base.routes.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Route'), h('th', {}, 'Day'), h('th', {}, 'Driver'), h('th', { class: 'num' }, 'Schools'), h('th', {}, 'Map'))),
+      h('tbody', {}, base.routes.map((r) => h('tr', { class: 'click', onclick: () => schEditRoute(base, r) }, h('td', {}, r.name, r.active ? null : h('span', { class: 'badge' }, 'inactive')),
+        h('td', {}, SCH_DAYS[r.weekday]), h('td', {}, r.driver || ''), h('td', { class: 'num' }, n(r.id)), h('td', {}, r.map_url ? '✓' : '')))))
+      : h('div', { class: 'empty' }, 'No routes yet.')),
+    base.schools.some((s) => s.active && !s.route_id) ? h('p', { class: 'note' }, `${base.schools.filter((s) => s.active && !s.route_id).length} schools have no route yet (Schools → tap a school).`) : null);
+}
+
+function schEditRoute(base, r) {
+  const x = r || { name: '', weekday: 1, driver: '', map_url: '', active: true };
+  const f = { name: h('input', { value: x.name }), day: h('select', {}, [1, 2, 3, 4, 5, 6].map((dd) => h('option', { value: dd, selected: dd === x.weekday }, SCH_DAYS[dd]))),
+    driver: h('input', { value: x.driver || '' }), map: h('input', { value: x.map_url || '' }), active: h('input', { type: 'checkbox', checked: x.active }) };
+  const schools = r ? base.schools.filter((s) => s.route_id === r.id).sort((a, b) => (a.stop ?? 999) - (b.stop ?? 999)) : [];
+  const stops = schools.map((s) => ({ s, inp: h('input', { type: 'number', min: 1, value: s.stop ?? '', style: 'width:70px' }) }));
+  const dlg = dialog(r ? r.name : 'New route', h('div', { style: 'display:grid;gap:10px' }, field('Name', f.name), h('div', { class: 'grid2' }, field('Delivery day', f.day), field('Driver(s)', f.driver)),
+    field('Map link (whole route)', f.map), h('label', { class: 'muted' }, f.active, ' active'),
+    stops.length ? h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Stops'), h('table', {}, h('tbody', {}, stops.map((x) => h('tr', {}, h('td', {}, x.inp), h('td', {}, x.s.name, h('div', { class: 'small muted' }, x.s.address || ''))))))) : null),
+  [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
+    if (!f.name.value.trim()) throw new Error('Name is required');
+    const row = { name: f.name.value.trim(), weekday: Number(f.day.value), driver: f.driver.value.trim() || null, map_url: f.map.value.trim() || null, active: f.active.checked };
+    if (r) await q(sb.from('school_routes').update(row).eq('id', r.id)); else await q(sb.from('school_routes').insert(row));
+    for (const x of stops) {
+      const v = x.inp.value === '' ? null : Number(x.inp.value);
+      if (v !== x.s.stop) await q(sb.from('schools').update({ stop: v }).eq('id', x.s.id));
+    }
+    toast('Saved'); renderTabKeepScroll();
+  } }]);
+  dlg.classList.add('wide');
+}
+
+async function schContractorsView(main, nav) {
+  const base = await schBase();
+  main.replaceChildren(nav, h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => schEditContractor(null) }, '+ Contractor'),
+    h('span', { class: 'muted' }, 'Their details print as the letterhead on the delivery notes.')),
+  h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Contractor'), h('th', { class: 'num' }, 'Schools'), h('th', {}, 'Sage customer'), h('th', { class: 'num' }, 'Delivery fee per school'), h('th', {}, 'Logo'))),
+    h('tbody', {}, base.contractors.map((c) => h('tr', { class: 'click', onclick: () => schEditContractor(c) }, h('td', {}, c.name),
+      h('td', { class: 'num' }, base.schools.filter((s) => s.contractor_id === c.id && s.active).length), h('td', {}, c.sage_customer || h('span', { class: 'warntext' }, 'not set')),
+      h('td', { class: 'num' }, c.delivery_fee != null ? money(c.delivery_fee) : h('span', { class: 'warntext' }, 'not set')), h('td', {}, c.logo_path ? '✓' : '–')))))));
+}
+
+function schEditContractor(c) {
+  const x = c || {};
+  const inp = (k, ph) => h('input', { value: x[k] || '', placeholder: ph || '' });
+  const f = { name: inp('name', 'as on the department\'s schedule'), short_name: inp('short_name'), reg_no: inp('reg_no'), csd_no: inp('csd_no'), bbbee_no: inp('bbbee_no'), vat_no: inp('vat_no'),
+    address: h('textarea', { rows: 3 }, x.address || ''), contact_person: inp('contact_person'), phone: inp('phone'), email: inp('email'), sage_customer: inp('sage_customer'),
+    delivery_fee: h('input', { type: 'number', step: '0.01', min: 0, value: x.delivery_fee ?? '' }) };
+  const logo = h('input', { type: 'file', accept: 'image/*' });
+  const logoBox = h('div', { class: 'muted' }, x.logo_path ? '' : 'No logo yet.');
+  if (x.logo_path) schShowFile(logoBox, x.logo_path);
+  const dlg = dialog(c ? c.name : 'New contractor', h('div', { style: 'display:grid;gap:10px' }, field('Name', f.name), h('div', { class: 'grid2' }, field('Short name', f.short_name), field('Registration no.', f.reg_no)),
+    h('div', { class: 'grid2' }, field('CSD no.', f.csd_no), field('B-BBEE no.', f.bbbee_no)), h('div', { class: 'grid2' }, field('VAT no.', f.vat_no), field('Contact person', f.contact_person)),
+    field('Address (letterhead)', f.address), h('div', { class: 'grid2' }, field('Phone', f.phone), field('E-mail', f.email)),
+    h('div', { class: 'grid2' }, field('Customer name in Sage', f.sage_customer), field('Delivery fee per school per week (R, excl. VAT)', f.delivery_fee)),
+    field('Logo (letterhead)', logo), logoBox),
+  [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
+    if (!f.name.value.trim()) throw new Error('Name is required');
+    const row = {};
+    for (const k of ['name', 'short_name', 'reg_no', 'csd_no', 'bbbee_no', 'vat_no', 'address', 'contact_person', 'phone', 'email', 'sage_customer']) row[k] = f[k].value.trim() || null;
+    row.delivery_fee = f.delivery_fee.value === '' ? null : Number(f.delivery_fee.value);
+    let id = x.id;
+    if (id) await q(sb.from('school_contractors').update(row).eq('id', id));
+    else id = (await q(sb.from('school_contractors').insert(row).select('id').single())).id;
+    if (logo.files[0]) {
+      const path = await schUpload(logo.files[0], `logos/${id}-${Date.now()}`);
+      await q(sb.from('school_contractors').update({ logo_path: path }).eq('id', id));
+      if (x.logo_path) sb.storage.from('schools').remove([x.logo_path]).catch(() => {});
+    }
+    toast('Saved'); renderTabKeepScroll();
+  } }]);
+  dlg.classList.add('wide');
+}
+
+async function schProductsView(main, nav) {
+  const base = await schBase();
+  const catLabel = (c) => (SCH_CATS.find((x) => x[0] === c) || [c, 'Other (swaps)'])[1];
+  main.replaceChildren(nav, h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => schEditProduct(null) }, '+ Product'),
+    h('span', { class: 'muted' }, 'Prices here are the starting prices of a new week; each week keeps its own.')),
+  h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', {}, 'Product'), h('th', {}, 'Sage item'), h('th', {}, 'Unit'), h('th', { class: 'num' }, 'Bag'),
+    h('th', {}, 'Rounding'), h('th', { class: 'num' }, 'Price'), h('th', { class: 'num' }, 'Cost'))),
+  h('tbody', {}, base.products.map((p) => h('tr', { class: 'click', onclick: () => schEditProduct(p) }, h('td', {}, catLabel(p.category)),
+    h('td', {}, p.name, p.is_default ? h('span', { class: 'badge green' }, 'default') : null, p.active ? null : h('span', { class: 'badge' }, 'inactive')),
+    h('td', {}, p.invoice_desc || ''), h('td', {}, p.unit), h('td', { class: 'num' }, p.bag_size ? schNum(p.bag_size) + (p.unit === 'each' ? '' : ' kg') : '–'),
+    h('td', {}, p.rounding === 'up' ? 'up' : 'nearest'), h('td', { class: 'num' }, p.price != null ? money(p.price) : '–'), h('td', { class: 'num' }, p.cost != null ? 'R ' + Number(p.cost).toFixed(2) : '–')))))));
+}
+
+function schEditProduct(p) {
+  const x = p || { category: 'green', unit: 'kg', rounding: 'nearest', active: true };
+  const f = { category: h('select', {}, SCH_CATS.concat([['other', 'Other (swaps only)']]).map(([c, l]) => h('option', { value: c, selected: c === x.category }, l))),
+    name: h('input', { value: x.name || '' }), invoice_desc: h('input', { value: x.invoice_desc || '', placeholder: 'e.g. Cabbage FS - KG' }),
+    unit: h('select', {}, ['kg', 'each'].map((u) => h('option', { selected: u === x.unit }, u))), bag: h('input', { type: 'number', step: '0.01', min: 0, value: x.bag_size ?? '' }),
+    rounding: h('select', {}, [['nearest', 'to the nearest whole'], ['up', 'up (e.g. onions)']].map(([v, l]) => h('option', { value: v, selected: v === x.rounding }, l))),
+    price: h('input', { type: 'number', step: '0.01', min: 0, value: x.price ?? '' }), cost: h('input', { type: 'number', step: '0.0001', min: 0, value: x.cost != null ? Number(x.cost) : '' }),
+    def: h('input', { type: 'checkbox', checked: !!x.is_default }), active: h('input', { type: 'checkbox', checked: x.active }) };
+  dialog(p ? p.name : 'New product', h('div', { style: 'display:grid;gap:10px' }, h('div', { class: 'grid2' }, field('Item on the schedule', f.category), field('Name', f.name)),
+    field('Sage item (invoice description)', f.invoice_desc), h('div', { class: 'grid2' }, field('Unit', f.unit), field('Bag / pack size (blank = not bagged)', f.bag)),
+    field('Rounding per school', f.rounding), h('div', { class: 'grid2' }, field('Selling price per unit (R, excl. VAT)', f.price), field('Cost price per unit (R)', f.cost)),
+    h('label', { class: 'muted' }, f.def, ' default for a new week'), h('label', { class: 'muted' }, f.active, ' active')),
+  [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
+    if (!f.name.value.trim()) throw new Error('Name is required');
+    const row = { category: f.category.value, name: f.name.value.trim(), invoice_desc: f.invoice_desc.value.trim() || null, unit: f.unit.value,
+      bag_size: f.bag.value === '' ? null : Number(f.bag.value), rounding: f.rounding.value, price: f.price.value === '' ? null : Number(f.price.value),
+      cost: f.cost.value === '' ? null : Number(f.cost.value), is_default: f.def.checked, active: f.active.checked };
+    if (row.is_default) await q(sb.from('school_products').update({ is_default: false }).eq('category', row.category).neq('id', x.id || 0));
+    if (p) await q(sb.from('school_products').update(row).eq('id', p.id)); else await q(sb.from('school_products').insert(row));
+    toast('Saved'); renderTabKeepScroll();
+  } }]);
+}
+
+// ------------------------------------------------------------------------------------------------
+// Import the department's schedule (xlsx, read in the browser)
+// ------------------------------------------------------------------------------------------------
+async function schImportView(main, nav) {
+  const base = await schBase();
+  const file = h('input', { type: 'file', accept: '.xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const out = h('div');
+  file.addEventListener('change', async () => {
+    const f = file.files[0]; if (!f) return;
+    out.replaceChildren(loading('Reading the file…'));
+    try { schImportPreview(base, await schReadSchedule(await f.arrayBuffer()), out); } catch (err) { out.replaceChildren(h('p', { class: 'note' }, 'Could not read the file: ' + (err.message || err))); }
+  });
+  main.replaceChildren(nav, h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Import a schedule'),
+    h('div', { class: 'pad', style: 'font-size:14px;display:grid;gap:10px' },
+      h('div', {}, 'Choose the department\'s schedule the contractor sent (e.g. "SUPPLIER SUMMARY FRESH GT 2026 Quarter 3 …xlsx"), one contractor per file. You see what changes before anything is saved.'),
+      file)), out);
+}
+
+async function schImportPreview(base, sch, out) {
+  const norm = (s) => schCleanName(s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  let con = base.contractors.find((c) => norm(c.name) === norm(sch.contractor))
+    || base.contractors.find((c) => norm(sch.contractor).startsWith(norm(c.short_name || c.name)) || norm(c.name).startsWith(norm(sch.contractor).slice(0, 10)));
+  const conSel = h('select', {}, h('option', { value: '' }, '– choose –'), base.contractors.map((c) => h('option', { value: c.id, selected: con && c.id === con.id }, c.name)),
+    h('option', { value: 'new' }, `+ Add "${sch.contractor}" as a new contractor`));
+  const weeks = new Map();
+  for (const r of sch.rows) {
+    if (!weeks.has(r.week_start)) weeks.set(r.week_start, { no: r.week_no, label: r.label, n: 0, learners: 0, fruit: 0, green: 0, yellow: 0, carrots: 0, onions: 0 });
+    const x = weeks.get(r.week_start); x.n++; x.learners += r.learners || 0;
+    for (const c of ['fruit', 'green', 'yellow', 'carrots', 'onions']) x[c] += Number(r[c] || 0);
+  }
+  const report = h('div');
+  const check = async () => {
+    report.replaceChildren();
+    if (!conSel.value || conSel.value === 'new') return;
+    report.append(loading('Checking against the schools on file…'));
+    try {
+      const r = await q(sb.rpc('school_import', { p_contractor_id: Number(conSel.value), p_quarter: sch.quarter, p_rows: sch.rows, p_dry: true }));
+      const list = (title, arr, fmt, cls) => (arr.length ? h('div', { class: 'wsec' }, h('div', { class: 'wtitle' + (cls ? ' ' + cls : '') }, `${title} (${arr.length})`),
+        h('div', { class: 'small' }, arr.map(fmt).join(' · '))) : null);
+      report.replaceChildren(h('div', { class: 'pad', style: 'font-size:14px' },
+        list('New schools', r.new, (x) => `${x.name} (${x.learners})`),
+        list('Learner numbers changed', r.changed, (x) => `${x.name} ${x.from} → ${x.to}`),
+        list('Moving from another contractor', r.moved, (x) => `${x.name} (was ${x.from || 'none'})`, 'warntext'),
+        list('Not on this schedule any more (they leave these weeks)', r.dropped, (x) => x.name, 'warntext'),
+        !r.new.length && !r.changed.length && !r.moved.length && !r.dropped.length ? h('p', { class: 'muted' }, 'Same schools and learner numbers as before.') : null));
+    } catch (err) { report.replaceChildren(h('p', { class: 'note' }, err.message || String(err))); }
+  };
+  conSel.addEventListener('change', check);
+  const btn = h('button', { class: 'primary', onclick: async () => {
+    btn.disabled = true;
+    try {
+      let cid = conSel.value;
+      if (!cid) throw new Error('Choose the contractor');
+      if (cid === 'new') cid = (await q(sb.from('school_contractors').insert({ name: sch.contractor, short_name: sch.contractor.split(' ')[0] }).select('id').single())).id;
+      const r = await q(sb.rpc('school_import', { p_contractor_id: Number(cid), p_quarter: sch.quarter, p_rows: sch.rows }));
+      toast(`Imported ${r.weeks} weeks, ${r.rows} school-weeks`);
+      state.schoolsSub = 'week'; state.schoolWeek = null; renderTab();
+    } catch (err) { fail(err); btn.disabled = false; }
+  } }, 'Import');
+  out.replaceChildren(h('div', { class: 'panel' }, h('div', { class: 'head' }, sch.contractor, h('span', { class: 'muted' }, ' · ' + sch.quarter)),
+    h('div', { class: 'pad', style: 'font-size:14px' }, field('Contractor', conSel)),
+    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Week'), h('th', {}, 'Dates'), h('th', { class: 'num' }, 'Schools'), h('th', { class: 'num' }, 'Learners'),
+      h('th', { class: 'num' }, 'Fruit'), h('th', { class: 'num' }, 'Green kg'), h('th', { class: 'num' }, 'Yellow kg'), h('th', { class: 'num' }, 'Carrots kg'), h('th', { class: 'num' }, 'Onions kg'))),
+    h('tbody', {}, [...weeks.entries()].map(([ws, x]) => h('tr', {}, h('td', {}, x.no || ''), h('td', {}, `${x.label || ''} (${niceDate(ws)})`), h('td', { class: 'num' }, x.n),
+      h('td', { class: 'num' }, schNum(x.learners)), ['fruit', 'green', 'yellow', 'carrots', 'onions'].map((c) => h('td', { class: 'num' }, schNum(Math.round(x[c] * 10) / 10))))))),
+    report, h('div', { class: 'pad' }, btn, h('span', { class: 'muted', style: 'margin-left:10px' }, 'Weeks already imported for this contractor are replaced.'))));
+  check();
+}
+
+// Minimal xlsx reader: zip (DecompressionStream) + the first sheet's cells. Returns rows of cell values.
+async function schReadXlsx(buf) {
+  const dv = new DataView(buf);
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 70000); i--) if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error('this is not an Excel (.xlsx) file');
+  const entries = {};
+  let p = dv.getUint32(eocd + 16, true);
+  for (let n = dv.getUint16(eocd + 10, true); n > 0; n--) {
+    if (dv.getUint32(p, true) !== 0x02014b50) break;
+    const nlen = dv.getUint16(p + 28, true);
+    entries[new TextDecoder().decode(new Uint8Array(buf, p + 46, nlen))] = { method: dv.getUint16(p + 10, true), size: dv.getUint32(p + 20, true), off: dv.getUint32(p + 42, true) };
+    p += 46 + nlen + dv.getUint16(p + 30, true) + dv.getUint16(p + 32, true);
+  }
+  const read = async (name) => {
+    const e = entries[name.replace(/^\//, '')]; if (!e) return null;
+    const start = e.off + 30 + dv.getUint16(e.off + 26, true) + dv.getUint16(e.off + 28, true);
+    const data = new Uint8Array(buf, start, e.size);
+    if (e.method === 0) return new TextDecoder().decode(data);
+    return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).text();
+  };
+  const xml = (s) => new DOMParser().parseFromString(s, 'application/xml');
+  const all = (el, tag) => [...el.getElementsByTagNameNS('*', tag)];
+  const wb = xml(await read('xl/workbook.xml'));
+  const sheet = all(wb, 'sheet')[0];
+  const rid = sheet && (sheet.getAttribute('r:id') || [...sheet.attributes].find((a) => a.localName === 'id')?.value);
+  let path = 'xl/worksheets/sheet1.xml';
+  const rels = await read('xl/_rels/workbook.xml.rels');
+  if (rels && rid) {
+    const rel = all(xml(rels), 'Relationship').find((r) => r.getAttribute('Id') === rid);
+    if (rel) { const t = rel.getAttribute('Target'); path = t.startsWith('/') ? t.slice(1) : 'xl/' + t.replace(/^\.\//, ''); }
+  }
+  const ssText = await read('xl/sharedStrings.xml');
+  const shared = ssText ? all(xml(ssText), 'si').map((si) => all(si, 't').map((t) => t.textContent).join('')) : [];
+  const doc = xml(await read(path));
+  const rows = [];
+  for (const row of all(doc, 'row')) {
+    const r = Number(row.getAttribute('r')) - 1, cells = [];
+    for (const c of all(row, 'c')) {
+      const ref = c.getAttribute('r') || '';
+      let col = 0; for (const ch of ref.replace(/\d+/g, '')) col = col * 26 + (ch.charCodeAt(0) - 64);
+      const t = c.getAttribute('t'), v = all(c, 'v')[0];
+      let val = null;
+      if (t === 's') val = v ? shared[Number(v.textContent)] : null;
+      else if (t === 'inlineStr') val = all(c, 't').map((x) => x.textContent).join('');
+      else if (t === 'str' || t === 'b' || t === 'e') val = v ? v.textContent : null;
+      else if (v && v.textContent !== '') val = Number(v.textContent);
+      cells[col - 1] = val;
+    }
+    rows[r] = cells;
+  }
+  return rows;
+}
+
+const SCH_MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+async function schReadSchedule(buf) {
+  const rows = await schReadXlsx(buf);
+  const text = (v) => schCleanName(v);
+  const title = String((rows[0] || []).find((v) => v != null && String(v).trim()) || '');
+  const tl = title.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+  const hi = rows.findIndex((r) => r && r.some((v) => /emis/i.test(String(v || ''))));
+  if (hi < 0) throw new Error('no "EMIS" column found - is this the department\'s schedule?');
+  const head = rows[hi].map((v) => String(v || '').toLowerCase());
+  const col = (re) => head.findIndex((x) => re.test(x));
+  const C = { week: col(/week/), dates: col(/date/), emis: col(/emis/), name: col(/school/), district: col(/district/), learners: col(/learner/),
+    phase: col(/allocation|type|phase/), fruit: col(/fruit/), green: col(/green/), yellow: col(/yellow/), carrots: col(/carrot/), onions: col(/onion/) };
+  for (const k of ['emis', 'name', 'learners', 'dates']) if (C[k] < 0) throw new Error(`no "${k}" column found`);
+  const yearM = title.match(/20\d\d/), year = yearM ? Number(yearM[0]) : new Date().getFullYear();
+  const titleMonths = SCH_MONTHS.map((m, i) => (new RegExp('\\b' + m, 'i').test(title) ? i + 1 : 0)).filter(Boolean);
+  const out = [];
+  let wk = null, label = null;
+  for (let i = hi + 1; i < rows.length; i++) {
+    const r = rows[i]; if (!r) continue;
+    if (C.week >= 0 && typeof r[C.week] === 'number') wk = r[C.week];
+    if (r[C.dates] != null && String(r[C.dates]).trim()) label = text(r[C.dates]);
+    const emis = Number(r[C.emis]);
+    if (!emis || !r[C.name]) continue;
+    const m = String(label || '').match(/(\d{1,2})\s+([A-Za-z]{3})/);
+    if (!m) throw new Error(`row ${i + 1}: no week dates`);
+    const mon = SCH_MONTHS.indexOf(m[2].toLowerCase()) + 1;
+    let y = year;
+    if (titleMonths.length && !titleMonths.includes(mon)) { if (mon === 12 && titleMonths.includes(1)) y = year - 1; else if (mon === 1 && titleMonths.includes(12)) y = year + 1; }
+    const dt = new Date(Date.UTC(y, mon - 1, Number(m[1]), 12));
+    const dow = dt.getUTCDay() || 7; dt.setUTCDate(dt.getUTCDate() - (dow - 1));   // the Monday of that week
+    const n = (k) => (C[k] >= 0 && typeof r[C[k]] === 'number' ? Math.round(r[C[k]] * 100) / 100 : 0);
+    out.push({ week_no: wk, week_start: dt.toISOString().slice(0, 10), label, emis, name: text(r[C.name]), district: C.district >= 0 ? text(r[C.district]) || null : null,
+      learners: C.learners >= 0 && typeof r[C.learners] === 'number' ? Math.round(r[C.learners]) : null, phase: C.phase >= 0 ? text(r[C.phase]) || null : null,
+      fruit: n('fruit'), green: n('green'), yellow: n('yellow'), carrots: n('carrots'), onions: n('onions') });
+  }
+  if (!out.length) throw new Error('no schools found under the header row');
+  return { contractor: tl[0] || 'Unknown contractor', quarter: tl.slice(1).filter((s) => /quarter|20\d\d/i.test(s)).join(' ') || tl[1] || '', rows: out };
+}

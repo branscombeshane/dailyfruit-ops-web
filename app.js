@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-04.2';
+const APP_VERSION = '2026-12-04.3';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -17,7 +17,7 @@ const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6
 const FREQ_LABEL = { once: 'Once off', weekly: 'Weekly', fortnightly: 'Fortnightly' };
 const TABS = [
   ['home', 'Dashboard'], ['customers', 'Customers and Ordering'], ['stock', 'Stock schedule'], ['products', 'Products'],
-  ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['staff', 'Users', 'admin'],
+  ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['schools', 'Schools', 'schools'], ['staff', 'Users', 'admin'],
 ];
 
 const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, custFilter: 'active', custSort: 'name', custSearch: '', openLocs: new Set(), stockFrom: null, stockTo: null, prodFilter: 'active', prodSort: 'ordered', prodSearch: '' };
@@ -153,7 +153,7 @@ function renderShell() {
     ? h('select', { onchange: (e) => { state.branchId = Number(e.target.value); localStorage.setItem('dfo.branch', state.branchId); renderTab(); } },
       state.branches.map((b) => h('option', { value: b.id, selected: b.id === state.branchId }, b.name)))
     : h('span', {}, (state.branches[0] || {}).name || '');
-  const nav = h('nav', {}, TABS.filter((t) => !t[2] || isAdmin()).map(([key, label]) =>
+  const nav = h('nav', {}, TABS.filter((t) => !t[2] || (t[2] === 'schools' ? canSchools() : isAdmin())).map(([key, label]) =>
     h('button', { class: state.tab === key ? 'active' : '', 'data-tab': key, onclick: () => {
 goTab(key); } }, label)));
   const main = h('main', { id: 'main' });
@@ -176,7 +176,7 @@ function renderTab() {
   const main = document.getElementById('main');
   if (!main) return;
   const view = { home: viewHome, schedule: viewSchedule, orders: viewCustomers, customers: viewCustomers, products: viewProducts,
-    vehicles: viewVehicles, staff: viewStaff, stock: viewStock }[state.tab] || viewHome;
+    vehicles: viewVehicles, staff: viewStaff, stock: viewStock, schools: viewSchools }[state.tab] || viewHome;
   main.replaceChildren(loading());
   Promise.resolve(view(main)).catch((err) => { fail(err); main.replaceChildren(h('div', { class: 'empty' }, 'Could not load: ' + (err.message || err))); });
 }
@@ -1708,18 +1708,22 @@ async function viewVehicles(main) {
 // ------------------------------------------------------------------------------------------------
 async function viewStaff(main) {
   const rows = await q(sb.rpc('staff_directory'));
+  const schoolsOn = new Map((await q(sb.from('staff').select('user_id,schools'))).map((x) => [x.user_id, x.schools]));
   const branchName = (id) => (state.branches.find((b) => b.id === id) || {}).code || id;
   const edit = (r) => {
     const name = h('input', { value: r.full_name || '' }), admin = h('input', { type: 'checkbox', checked: r.is_admin });
     const active = h('input', { type: 'checkbox', checked: r.full_name ? r.active : true });
+    const schools = h('input', { type: 'checkbox', checked: !!schoolsOn.get(r.user_id) });
     const boxes = state.branches.map((b) => h('input', { type: 'checkbox', value: b.id, checked: (r.branch_ids || []).includes(b.id) }));
     dialog(r.email, h('div', { style: 'display:grid;gap:10px' }, field('Name', name),
       h('div', { class: 'field' }, 'Branches', h('div', { class: 'days' }, boxes.map((c, i) => h('label', {}, c, state.branches[i].name)))),
-      h('label', { class: 'muted' }, admin, ' admin (can manage users and delete records)'), h('label', { class: 'muted' }, active, ' active (can sign in to the app)')),
+      h('label', { class: 'muted' }, admin, ' admin (can manage users and delete records)'), h('label', { class: 'muted' }, active, ' active (can sign in to the app)'),
+      h('label', { class: 'muted' }, schools, ' Schools (the schools feeding scheme section; admins always have it)')),
     [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
       if (!name.value.trim()) throw new Error('Name is required');
       await q(sb.rpc('set_staff_access', { p_user_id: r.user_id, p_full_name: name.value.trim(), p_is_admin: admin.checked, p_active: active.checked,
         p_branch_ids: boxes.filter((c) => c.checked).map((c) => Number(c.value)) }));
+      if (schools.checked !== !!schoolsOn.get(r.user_id)) await q(sb.rpc('set_staff_schools', { p_user_id: r.user_id, p_on: schools.checked }));
       toast('Saved'); renderTab();
     } }]);
   };
@@ -1727,7 +1731,7 @@ async function viewStaff(main) {
     h('p', { class: 'note' }, 'To add someone: in Supabase go to Authentication → Users → Invite user and enter their e-mail. They then appear below without access: click them to give them a name and branches.'),
     h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'E-mail'), h('th', {}, 'Branches'), h('th', {}, 'Last signed in'))),
       h('tbody', {}, rows.map((r) => h('tr', { class: 'click', onclick: () => edit(r) },
-        h('td', {}, r.full_name || h('i', { class: 'muted' }, 'no access yet'), r.is_admin ? h('span', { class: 'badge green' }, 'admin') : null, r.full_name && !r.active ? h('span', { class: 'badge' }, 'inactive') : null),
+        h('td', {}, r.full_name || h('i', { class: 'muted' }, 'no access yet'), r.is_admin ? h('span', { class: 'badge green' }, 'admin') : null, !r.is_admin && schoolsOn.get(r.user_id) ? h('span', { class: 'badge' }, 'schools') : null, r.full_name && !r.active ? h('span', { class: 'badge' }, 'inactive') : null),
         h('td', {}, r.email), h('td', {}, (r.branch_ids || []).map(branchName).join(', ')),
         h('td', { class: 'muted' }, r.last_sign_in_at ? new Date(r.last_sign_in_at).toLocaleString('en-ZA') : 'never')))))));
 }

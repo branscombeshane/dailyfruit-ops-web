@@ -78,7 +78,9 @@
   dialog { border: none; border-radius: var(--radius); padding: 0; width: min(560px, 94vw); box-shadow: 0 10px 40px rgba(0,0,0,.25); }
   dialog::backdrop { background: rgba(0,0,0,.3); }
   dialog .dhead { padding: 14px 18px; border-bottom: 1px solid var(--line); font-weight: 600; }
-  dialog .dbody { padding: 18px; }
+  dialog .dbody { padding: 18px; overflow: auto; flex: 1 1 auto; min-height: 0; }
+  dialog[open] { display: flex; flex-direction: column; max-height: 92vh; }
+  dialog .dhead, dialog .dfoot { flex: none; }
   dialog .dfoot { padding: 12px 18px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; }
   #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 6px; display: none; z-index: 50; max-width: 90vw; }
   #toast.bad { background: var(--bad); }
@@ -135,6 +137,39 @@
   .stockgrid td.click, .stockgrid th.click { cursor: pointer; }
   .stockgrid td.click:hover, .stockgrid th.click:hover { background: var(--brand-soft); }
   .stockgrid .tot { font-weight: 700; background: #fafbfa; }
+  /* Schools printouts (delivery notes, driver lists, packing list, invoices): rendered into #printdoc */
+  #printdoc { display: none; }
+  .pd-page { font-size: 12px; color: #000; }
+  .pd-letter { display: flex; justify-content: space-between; gap: 20px; align-items: flex-start; border-bottom: 2px solid #000; padding-bottom: 8px; }
+  .pd-logo { max-height: 90px; max-width: 220px; object-fit: contain; }
+  .pd-con { text-align: right; font-size: 11px; line-height: 1.35; }
+  .pd-conname { font-weight: 700; font-size: 15px; }
+  .pd-title { font-size: 18px; font-weight: 700; text-align: center; margin: 12px 0; letter-spacing: 1px; }
+  .pd-grid, .pd-lines { width: 100%; border-collapse: collapse; margin: 8px 0; }
+  .pd-grid th, .pd-grid td, .pd-lines th, .pd-lines td { border: 1px solid #000; padding: 5px 7px; font-size: 12px; color: #000; background: #fff; }
+  .pd-grid th, .pd-lines th { background: #eee; text-align: left; }
+  .pd-lines .num { text-align: right; }
+  .pd-lines td .small, .pd-page .small { font-size: 10px; }
+  .pd-comments, .pd-route { margin: 10px 0; min-height: 18px; }
+  .pd-sign { display: grid; grid-template-columns: 1fr 220px; gap: 20px; margin-top: 18px; }
+  .pd-line { border-bottom: 1px solid #000; height: 28px; margin-top: 8px; padding-top: 12px; }
+  .pd-stamp { border: 1px solid #000; height: 140px; display: flex; align-items: flex-start; justify-content: center; padding-top: 6px; font-weight: 700; }
+  .pd-rhead { display: flex; justify-content: space-between; gap: 20px; border-bottom: 2px solid #000; padding-bottom: 6px; margin-bottom: 6px; }
+  details.panel > summary { list-style: none; }
+  details.panel > summary::-webkit-details-marker { display: none; }
+  details.panel > summary::before { content: '▸'; color: var(--muted); }
+  details.panel[open] > summary::before { content: '▾'; }
+  @media print {
+    body.printing-doc > *:not(#printdoc) { display: none !important; }
+    body.printing-doc #printdoc { display: block; }
+    .pd-page { page-break-after: always; break-after: page; }
+    .pd-page:last-child { page-break-after: auto; break-after: auto; }
+    @page { size: A4; margin: 12mm; }
+  }
+  .xscroll { overflow-x: auto; max-width: 100%; }
+  .seg.schnav { max-width: 100%; overflow-x: auto; }
+  .seg.schnav button { white-space: nowrap; }
+  .seg.schnav button:not(:first-child) { margin-left: -1px; }
   .printonly { display: none; }
   @media print {
     header, nav, .tiles, .noprint, .toolbar, #toast { display: none !important; }
@@ -384,5 +419,6 @@
 <script src="vendor/supabase-js-2.119.2.js"></script>
 <script src="config.js"></script>
 <script src="app.js"></script>
+<script src="schools.js"></script>
 </body>
 </html>
