@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-03.14';
+const APP_VERSION = '2026-12-04.1';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1085,6 +1085,63 @@ function showCompany(k, box, o) {
           return roles.length ? ' · ' + roles.join(', ') : ''; })())),
     h('div', { class: 'btns' }, h('button', { onclick: () => editPerson(c, p, reload) }, 'Edit')))),
     h('div', { class: 'locrow' }, h('button', { onclick: () => editPerson(c, null, reload) }, '+ Person')));
+  // "How the ordering is set up": company on top, its clients under it, each client's locations under the client.
+  // Tap a tile to go to it below. Up to 6 clients as a pyramid; more clients wrap inside one bracket.
+  const locStats = (l) => {
+    const reg = linesAt(l.id).filter((r) => r.is_current && r.frequency !== 'once' && r.start_date <= today);
+    return { trays: reg.reduce((s2, r) => s2 + linePerWeek(r) * r.quantity, 0), days: new Set(reg.flatMap((r) => r.weekdays || [])),
+      any: linesAt(l.id).some((r) => r.is_current) };
+  };
+  const goTo = (sel, fallback) => {
+    const el = box.querySelector(sel) || (fallback && box.querySelector(fallback));
+    if (!el) return;
+    if (el.tagName === 'DETAILS') el.open = true;
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+  };
+  const leaf = (l) => {
+    const st = locStats(l), cl = closedFor(l);
+    return h('div', { class: 'tleaf' }, h('button', { type: 'button', class: 'tnode t-lo', title: [l.address_line1, l.city].filter(Boolean).join(', '),
+      onclick: () => goTo(`[data-loc="${l.id}"]`, '.simpleloc') },
+    h('span', { class: 'tkind' }, 'Location'), h('b', {}, simple ? (l.address_line1 || l.name) : l.name),
+    h('span', { class: 'tsub' }, st.trays ? `${Math.round(st.trays * 10) / 10} tray${st.trays === 1 ? '' : 's'}/wk · ${daysRun(st.days)}` : st.any ? 'once-off order' : 'no orders'),
+    cl.length ? h('span', { class: 'tflag' }, (cl[0].partial ? 'less on ' : 'nothing on ') + niceDate(cl[0].from_date)) : null));
+  };
+  const addLeaf = (a) => h('div', { class: 'tleaf' }, h('button', { type: 'button', class: 'tnode t-add', onclick: () => editLoc({ account_id: a.id, name: '', address_line1: '' }) }, '+ Location'));
+  const wideTree = liveAccs.length + (orphans.some((l) => l.active) ? 1 : 0) + 1 > 7;
+  const clientCol = (a) => {
+    const mine = live.filter((l) => l.account_id === a.id);
+    const off = locations.filter((l) => l.account_id === a.id && !l.active).length;
+    return h('div', { class: 'tcol' }, h('button', { type: 'button', class: 'tnode t-cl', onclick: () => goTo(`[data-client="${a.id}"]`, '.simplecard') },
+      h('span', { class: 'tkind' }, 'Client'), h('b', {}, a.name),
+      h('span', { class: 'tsub' }, a.invoice_email ? '🧾 ' + a.invoice_email : 'no invoice e-mail'),
+      h('span', { class: 'tsub' }, mine.length > 1 ? (a.invoice_per_location ? `${mine.length} invoices a month` : '1 invoice a month, all locations') : mine.length ? '1 invoice a month' : 'no locations')),
+    h('div', { class: 'tlocs' }, mine.map(leaf), wideTree ? null : addLeaf(a)),
+    off ? h('div', { class: 'tsub tcenter' }, `+ ${off} inactive location${off === 1 ? '' : 's'}`) : null);
+  };
+  const orphanCol = orphans.filter((l) => l.active).length ? h('div', { class: 'tcol' }, h('div', { class: 'tnode t-bad' }, h('span', { class: 'tkind' }, 'No client'),
+    h('b', {}, 'Locations without a client'), h('span', { class: 'tsub' }, 'Edit location to choose its client')), h('div', { class: 'tlocs' }, orphans.filter((l) => l.active).map(leaf))) : null;
+  const cols = [...liveAccs.map(clientCol), orphanCol, h('div', { class: 'tcol' }, h('button', { type: 'button', class: 'tnode t-add', onclick: () => editAccount(c, null, contacts, reload) }, '+ Client'))].filter(Boolean);
+  const offAccs = accs.length - liveAccs.length;
+  const wide = wideTree;
+  const SHOW = 8;
+  const row = h('div', { class: 'trow' + (wide ? ' wrap' : '') }, cols);
+  let moreBtn = null;
+  if (wide && cols.length > SHOW + 1) {
+    cols.forEach((el, i) => { if (i >= SHOW && i < cols.length - 1) el.style.display = 'none'; });
+    moreBtn = h('div', { class: 'tcenter' }, h('button', { type: 'button', onclick: () => {
+      cols.forEach((el) => { el.style.display = ''; }); moreBtn.remove();
+    } }, `Show all ${liveAccs.length} clients ▾`));
+  }
+  const treePanel = h('div', { class: 'panel' }, h('div', { class: 'head' }, 'How the ordering is set up',
+    h('span', { class: 'muted' }, `${liveAccs.length} client${liveAccs.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'} · ${totalInv} invoice${totalInv === 1 ? '' : 's'} a month`)),
+  h('div', { class: 'tree' },
+    h('div', { class: 'tnode t-co' }, h('span', { class: 'tkind' }, 'Company'), h('b', {}, c.name),
+      h('span', { class: 'tsub' }, k.trays ? `${Math.round(k.trays * 10) / 10} trays a week · ${money(k.value)}` : 'nothing running')),
+    h('div', { class: 'tvline' }),
+    row, moreBtn,
+    offAccs ? h('div', { class: 'muted small tcenter' }, `+ ${offAccs} inactive client${offAccs === 1 ? '' : 's'}`) : null,
+    h('div', { class: 'muted small tcenter', style: 'margin-top:10px' }, 'Client = who gets the invoices and statement · Location = where we deliver. Tap a tile to see its orders below.')));
   let body;
   if (simple) {
     // One client, one location: one card. The location stays visible; more locations or clients are an option.
@@ -1102,8 +1159,6 @@ function showCompany(k, box, o) {
     body = h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Clients, locations & orders',
       h('span', { class: 'muted' }, `${accs.length} client${accs.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'}`),
       h('span', { class: 'spacer', style: 'flex:1' }), h('button', { class: 'primary', onclick: () => editAccount(c, null, contacts, reload) }, '+ Client')),
-    h('div', { class: 'tabbar' }, h('span', { class: 'muted small' }, h('span', { class: 'kind k-co' }, 'Company'), '→ ', h('span', { class: 'kind k-cl' }, 'Client'), '→ ',
-      h('span', { class: 'kind k-lo' }, 'Location'), '→ order lines. A client is who gets the invoices and statement (a person or a cost centre); a location is one of its delivery places. Tap a location to open its orders.')),
     orphans.length ? h('div', { class: 'client' }, h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('b', { class: 'warntext' }, 'Locations without a client'),
       h('div', { class: 'muted small' }, 'Every location must belong to a client: Edit location and choose its client.'))), orphans.map(locBlock)) : null,
     accs.length ? accs.map(accBlock) : h('div', { class: 'empty' }, 'No clients yet.'),
@@ -1120,7 +1175,7 @@ function showCompany(k, box, o) {
       h('div', {}, h('span', { class: 'muted' }, 'Address (invoices): '), [c.billing_line1, c.billing_line2, c.billing_city, c.billing_postcode].filter(Boolean).join(', ')
         || h('span', { class: 'warntext' }, 'none yet: Edit company')),
       c.accounting_ref ? h('div', { class: 'muted' }, 'Accounting ID: ' + c.accounting_ref) : null)),
-    closedPanel, body));
+    treePanel, closedPanel, body));
 }
 
 // Edit a day (Shane, 3 Dec 2026): pick the day; that day's order is listed and staff change quantities, remove products
