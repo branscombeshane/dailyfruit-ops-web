@@ -196,6 +196,16 @@
   .tleaf::before { content: ''; position: absolute; left: -16px; top: 50%; width: 14px; border-top: 2px solid var(--tl); }
   .tleaf:last-child::after { content: ''; position: absolute; left: -17px; top: calc(50% + 1px); bottom: -2px; width: 3px; background: var(--panel); }
   .flash { animation: flash 1.2s ease-out; }
+  .tsearchbar { padding: 10px 14px 0; }
+  .tsearch { width: 100%; }
+  .tnode.thit { box-shadow: 0 0 0 2px var(--brand); }
+  button.tnode.t-co { cursor: pointer; }
+  .winfo { display: grid; gap: 4px; }
+  .wbtns { margin: 12px 0 4px; flex-wrap: wrap; }
+  .wsec { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+  .wtitle { font-weight: 600; margin-bottom: 6px; }
+  .locrow.click { cursor: pointer; }
+  .locrow.click:hover { background: #fafbfa; }
   @keyframes flash { from { box-shadow: 0 0 0 3px var(--brand); } to { box-shadow: 0 0 0 3px transparent; } }
   @media (max-width: 700px) { .tcol { width: 160px; } }
   details.locd { border-top: 1px dashed var(--line); margin-left: 16px; border-left: 3px solid #cfe3cf; }

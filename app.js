@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-04.1';
+const APP_VERSION = '2026-12-04.2';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -974,7 +974,7 @@ async function viewCustomers(main) {
 // "+ Location" / "+ Client" to grow it); otherwise company -> each client -> its locations -> each location's order lines.
 function showCompany(k, box, o) {
   const { c, people: contacts, accounts } = k;
-  const { today, reload, hit, search } = o;
+  const { today, reload, hit } = o;
   const locations = [...k.locs].sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name));
   const accs = [...accounts].sort((a, b) => (b.active - a.active) || a.name.localeCompare(b.name));
   const person = (pid) => personName(contacts.find((x) => x.id === pid)) || null;
@@ -982,200 +982,181 @@ function showCompany(k, box, o) {
   const liveAccs = accs.filter((a) => a.active);
   const linesAt = (lid) => k.lines.filter((r) => r.location_id === lid).sort((a, b) => (b.is_current - a.is_current) || a.product_name.localeCompare(b.product_name));
   const closedFor = (l) => k.closed.filter((x) => x.location_id === l.id || (!x.location_id && (!x.account_id || x.account_id === l.account_id)));
-  const orphans = locations.filter((l) => !accs.some((a) => a.id === l.account_id));
+  const orphans = live.filter((l) => !accs.some((a) => a.id === l.account_id));
   const simple = liveAccs.length <= 1 && accs.length <= 1 && live.length <= 1 && locations.length <= 1 && !orphans.length;
+  const addrOf = (l) => [l.address_line1, l.address_line2, l.city].filter(Boolean).join(', ');
+  const totalInv = liveAccs.reduce((s2, a) => { const n = live.filter((l) => l.account_id === a.id).length; return s2 + (n ? (a.invoice_per_location ? n : 1) : 0); }, 0);
+  // After a change made from a window: reload, then open the same window again with fresh data.
+  const redo = (win, kind, id) => async () => { if (win) win.close(); state.reopen = { co: c.id, kind, id }; await reload(); };
   const dayStrip = (r) => h('div', { class: 'wk' }, WEEKDAYS.map(([d, lab]) => {
     const on = r.frequency === 'once' ? (new Date(r.start_date + 'T12:00:00Z').getUTCDay() || 7) === d : (r.weekdays || []).includes(d);
     return h('span', { class: 'wd' + (on ? ' on' : ''), title: lab }, h('small', {}, lab.slice(0, 2)), on ? r.quantity : '·');
   }));
-  const lineRow = (r) => h('div', { class: 'oline' + (r.is_current ? '' : ' ended') + (hit && hit(r) ? ' hit' : ''), onclick: () => editLine(r, reload) },
+  const lineRow = (r, after) => h('div', { class: 'oline' + (r.is_current ? '' : ' ended') + (hit && hit(r) ? ' hit' : ''), onclick: () => editLine(r, after) },
     h('div', { class: 'prod' }, h('b', {}, r.product_name), h('div', { class: 'muted small' },
       r.frequency === 'once' ? `Once off · ${niceDate(r.start_date)}` : r.start_date > today ? FREQ_LABEL[r.frequency] + ' ' : `${FREQ_LABEL[r.frequency]} · from ${niceDate(r.start_date)}`,
       r.end_date && r.frequency !== 'once' ? h('span', { class: r.end_date <= o.in30 && r.end_date >= today ? 'warntext' : '' }, ` · until ${niceDate(r.end_date)}`) : null,
       r.start_date > today && r.frequency !== 'once' ? h('span', { class: 'badge green' }, 'starts ' + niceDate(r.start_date)) : null)),
     dayStrip(r),
     h('div', { class: 'num val hide-sm' }, linePerWeek(r) ? money(lineWeekVal(r)) + '/wk' : money(r.quantity * Number(r.product_price || 0))));
-  const editLoc = (l) => editLocation(c, l, accs, contacts, reload);
-  const closeLoc = (l) => closeDaysDialog({ lines: k.lines, closed: k.closed, locs: locations, company: c, location: l, locIds: [l.id], label: `${l.name} (${c.name})` }, reload);
-  // A location's own parts: delivery contact / notes, its order lines, ended lines, buttons.
-  const locInside = (l, plain) => {
-    const ls = linesAt(l.id);
-    const running = ls.filter((r) => r.is_current), ended = ls.filter((r) => !r.is_current);
-    return h('div', { class: 'locbody' },
-      l.delivery_contact_id || l.delivery_notes ? h('div', { class: 'muted small locinfo' },
-        l.delivery_contact_id ? ['Delivery contact: ', h('b', {}, person(l.delivery_contact_id))] : null,
-        l.delivery_contact_id && l.delivery_notes ? ' · ' : null, l.delivery_notes ? 'Notes: ' + l.delivery_notes : null) : null,
-      running.length ? running.map(lineRow) : h('div', { class: 'muted small locinfo' }, 'No running orders.'),
-      ended.length ? h('details', { class: 'endedlines' }, h('summary', {}, `Ended order lines (${ended.length})`), ended.map(lineRow)) : null,
-      h('div', { class: 'btns locbtns' },
-        l.active ? h('button', { class: 'primary', onclick: () => newLine({ id: l.id, label: `${c.name} — ${l.name}` }, reload) }, '+ Order line') : null,
-        l.active ? h('button', { onclick: () => closeLoc(l) }, '📅 Edit a day') : null,
-        h('button', { onclick: () => editLoc(l) }, plain ? 'Edit address' : 'Edit location')));
+  const dayScope = (extra) => ({ lines: k.lines, closed: k.closed, locs: locations, company: c, ...extra });
+  // Changed days list (company window: all; client / location window: the ones that touch it).
+  const changedList = (list, win, kind, id) => list.length ? h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, '📅 Changed days ahead'),
+    list.map((x) => h('div', { class: 'locrow' }, h('div', { class: 'grow' }, h('b', {}, dateRange(x.from_date, x.to_date)), ' · ',
+      x.location_id ? `location ${x.location_name}` : x.account_id && !simple ? `client ${x.account_name}` : 'the whole customer',
+      x.partial ? '' : h('span', { class: 'badge warn' }, 'everything cancelled'),
+      x.reason ? h('span', { class: 'muted' }, ' · ' + x.reason) : null,
+      x.partial ? h('div', { class: 'small' }, (x.lines || []).map((ln) => h('span', { class: 'chip-s', style: 'margin:2px 4px 0 0;display:inline-block' }, ln.product,
+        x.location_id || !ln.location ? '' : ` (${ln.location})`, ': ', ln.quantity ? `${ln.usual} → ${ln.quantity}` : 'removed'))) : null),
+    h('div', { class: 'btns' }, x.from_date === x.to_date ? h('button', { onclick: () => {
+      const lids = x.location_id ? [x.location_id] : live.filter((l) => !x.account_id || l.account_id === x.account_id).map((l) => l.id);
+      closeDaysDialog(dayScope({ account: x.account_id ? accs.find((a) => a.id === x.account_id) : null,
+        location: x.location_id ? locations.find((l) => l.id === x.location_id) : null, locIds: lids,
+        label: x.location_id ? `${x.location_name} (${c.name})` : x.account_id ? `${x.account_name} (${c.name})` : `all of ${c.name}` }), redo(win, kind, id), x.from_date);
+    } }, 'Edit') : null, h('button', { onclick: async () => {
+      if (!confirm(`Undo this change? The deliveries on ${dateRange(x.from_date, x.to_date)} go back to the usual order.`)) return;
+      try { const n = await q(sb.rpc('reopen_days', { p_id: x.id })); toast(`${n} deliver${n === 1 ? 'y' : 'ies'} back to the usual order`); await redo(win, kind, id)(); } catch (err) { fail(err); }
+    } }, 'Undo'))))) : null;
+  const info = (rows) => h('div', { class: 'winfo' }, rows.filter(Boolean).map(([lab, val]) => h('div', {}, h('span', { class: 'muted' }, lab + ': '), val)));
+
+  // Windows behind the tiles.
+  const openCompany = () => {
+    let win;
+    const body = h('div', { class: 'wbody' });
+    win = dialog(`Company · ${c.name}`, body, [{ label: 'Close' }]); win.classList.add('wide');
+    body.append(info([
+      ['Orders', k.trays ? `${Math.round(k.trays * 10) / 10} trays a week, ${money(k.value)} a week` : 'nothing running'],
+      ['Invoicing', `${c.invoicing === 'manual' ? 'by hand' : 'monthly'} · ${totalInv} invoice${totalInv === 1 ? '' : 's'} a month`],
+      ['VAT number', c.vat_number || '—'],
+      ['Address (invoices)', [c.billing_line1, c.billing_line2, c.billing_city, c.billing_postcode].filter(Boolean).join(', ') || h('span', { class: 'warntext' }, 'none yet')],
+      c.accounting_ref ? ['Accounting ID', c.accounting_ref] : null,
+      c.active ? null : ['Status', 'inactive']]),
+    h('div', { class: 'btns wbtns' },
+      h('button', { class: 'primary', onclick: () => editCompany(c, redo(win, 'co')) }, 'Edit company'),
+      live.length ? h('button', { onclick: () => closeDaysDialog(dayScope(simple ? { location: live[0], locIds: [live[0].id], label: c.name } : { locIds: live.map((l) => l.id), label: `all of ${c.name}` }), redo(win, 'co')) }, '📅 Edit a day') : null,
+      h('button', { onclick: () => editAccount(c, null, contacts, redo(win, 'co')) }, '+ Client')),
+    changedList(k.closed, win, 'co'),
+    h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, `People (${contacts.length})`),
+      contacts.map((p) => h('div', { class: 'locrow' }, h('div', { class: 'grow' }, personName(p), p.active ? null : h('span', { class: 'badge' }, 'inactive'),
+        h('div', { class: 'muted small' }, [p.email, p.phone].filter(Boolean).join(' · ') || 'no e-mail or phone',
+          (() => { const roles = [...accs.filter((a) => a.contact_id === p.id).map((a) => 'client ' + a.name), ...locations.filter((l) => l.delivery_contact_id === p.id).map((l) => 'on site at ' + l.name)];
+            return roles.length ? ' · ' + roles.join(', ') : ''; })())),
+      h('div', { class: 'btns' }, h('button', { onclick: () => editPerson(c, p, redo(win, 'co')) }, 'Edit')))),
+      h('div', { class: 'locrow' }, h('button', { onclick: () => editPerson(c, null, redo(win, 'co')) }, '+ Person'))));
   };
-  // plain: the only location of a one-client customer, shown as its delivery address (no Location box or name).
-  const locSummary = (l, plain) => {
-    const ls = linesAt(l.id);
-    const reg = ls.filter((r) => r.is_current && r.frequency !== 'once' && r.start_date <= today);
-    const days = new Set(reg.flatMap((r) => r.weekdays || []));
-    const trays = reg.reduce((s2, r) => s2 + linePerWeek(r) * r.quantity, 0);
-    const cl = closedFor(l);
-    const addr = [l.address_line1, l.address_line2, l.city].filter(Boolean).join(', ');
-    return [plain ? h('div', { class: 'grow' }, h('span', { class: 'muted' }, 'Delivers to: '), addr, l.active ? null : h('span', { class: 'badge' }, 'inactive'))
-      : h('div', { class: 'grow' }, h('div', {}, h('span', { class: 'kind k-lo' }, 'Location'), h('b', {}, l.name),
-        l.active ? null : h('span', { class: 'badge' }, 'inactive')),
-      h('div', { class: 'muted small' }, addr)),
-    cl.length ? h('span', { class: 'badge warn' }, (cl[0].partial ? 'less on ' : 'nothing on ') + dateRange(cl[0].from_date, cl[0].to_date)) : null,
-    days.size ? h('span', { class: 'chip-s' }, daysRun(days)) : null,
-    trays ? h('span', { class: 'chip-s strong' }, `${Math.round(trays * 10) / 10} tray${trays === 1 ? '' : 's'}/wk`) : ls.some((r) => r.is_current) ? null : h('span', { class: 'muted small' }, 'no orders')];
-  };
-  const locBlock = (l) => {
-    const ls = linesAt(l.id);
-    const isOpen = state.openLocs.has(l.id) || live.length <= 3 || (hit && ls.some(hit)) ||
-      (search && `${l.name} ${l.address_line1 || ''} ${l.city || ''} ${ls.map((r) => r.product_name).join(' ')}`.toLowerCase().includes(search));
-    const d = h('details', { class: 'locd' + (l.active ? '' : ' off'), open: !!isOpen, 'data-loc': l.id }, h('summary', {}, locSummary(l)), locInside(l));
-    d.addEventListener('toggle', () => { if (d.open) state.openLocs.add(l.id); else state.openLocs.delete(l.id); });
-    return d;
-  };
-  // The client account's head: name, person, where invoices go, reference, invoice split.
-  const accHead = (a, btns) => {
-    const n = live.filter((l) => l.account_id === a.id).length;
+  const openClient = (a) => {
+    let win;
+    const body = h('div', { class: 'wbody' });
+    win = dialog(`Client · ${a.name}`, body, [{ label: 'Close' }]); win.classList.add('wide');
+    const mine = live.filter((l) => l.account_id === a.id);
     const who = person(a.contact_id);
-    return h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('span', { class: 'kind k-cl' }, 'Client'), h('b', {}, a.name),
-      a.active ? null : h('span', { class: 'badge' }, 'inactive'),
-      h('div', { class: 'muted small' }, [who && who !== a.name ? 'for ' + who : null, a.invoice_email ? '🧾 ' + a.invoice_email : 'no invoice e-mail yet',
-        a.reference ? 'ref ' + a.reference : null].filter(Boolean).join(' · ')),
-      n > 1 ? h('div', { class: 'invline' }, '🧾 ', h('b', {}, a.invoice_per_location ? `${n} invoices a month, one per location` : '1 invoice a month'),
-        a.invoice_per_location ? '' : `, ${n} locations as line items`) : null),
-    h('div', { class: 'btns' }, btns));
+    body.append(info([
+      ['Company', c.name], who ? ['Person', who] : null,
+      ['Invoices and statements to', a.invoice_email || h('span', { class: 'warntext' }, 'no e-mail yet')],
+      a.reference ? ['Reference on the invoice', a.reference] : null,
+      ['Invoices', mine.length > 1 ? (a.invoice_per_location ? `${mine.length} a month, one per location` : `1 a month, ${mine.length} locations as line items`) : mine.length ? '1 a month' : 'none (no locations yet)'],
+      a.active ? null : ['Status', 'inactive']]),
+    h('div', { class: 'btns wbtns' },
+      h('button', { class: 'primary', onclick: () => editAccount(c, a, contacts, redo(win, 'acc', a.id)) }, 'Edit client'),
+      mine.length ? h('button', { onclick: () => closeDaysDialog(dayScope({ account: a, locIds: mine.map((l) => l.id), label: `${a.name}'s ${mine.length === 1 ? 'location' : mine.length + ' locations'} (${c.name})` }), redo(win, 'acc', a.id)) }, '📅 Edit a day') : null,
+      h('button', { onclick: () => editLocation(c, { account_id: a.id, name: '', address_line1: '' }, accs, contacts, redo(win, 'acc', a.id)) }, '+ Location')),
+    h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, `Locations (${mine.length})`),
+      mine.length ? mine.map((l) => h('div', { class: 'locrow click', onclick: () => { win.close(); openLoc(l); } },
+        h('div', { class: 'grow' }, h('b', {}, l.name), h('div', { class: 'muted small' }, addrOf(l))), h('span', { class: 'muted' }, '›'))) : h('div', { class: 'muted small' }, 'No locations yet.')),
+    changedList(k.closed.filter((x) => !x.location_id ? (!x.account_id || x.account_id === a.id) : mine.some((l) => l.id === x.location_id)), win, 'acc', a.id));
   };
-  const accBlock = (a) => {
-    const mine = locations.filter((l) => l.account_id === a.id);
-    const n = mine.filter((l) => l.active).length;
-    return h('div', { class: 'client', 'data-client': a.id },
-      accHead(a, [h('button', { onclick: () => editLoc({ account_id: a.id, name: '', address_line1: '' }) }, '+ Location'),
-        n ? h('button', { onclick: () => closeDaysDialog({ lines: k.lines, closed: k.closed, locs: locations, company: c, account: a, locIds: mine.filter((l) => l.active).map((l) => l.id),
-          label: `${a.name}'s ${n === 1 ? 'location' : n + ' locations'} (${c.name})` }, reload) }, '📅 Edit a day') : null,
-        h('button', { onclick: () => editAccount(c, a, contacts, reload) }, 'Edit client')]),
-      mine.length ? mine.map(locBlock) : h('div', { class: 'muted small locinfo' }, 'No locations yet.'));
+  const openLoc = (l) => {
+    let win;
+    const body = h('div', { class: 'wbody' });
+    win = dialog(simple ? `Orders · ${c.name}` : `Location · ${l.name}`, body, [{ label: 'Close' }]); win.classList.add('wide');
+    const after = redo(win, 'loc', l.id);
+    const ls = linesAt(l.id), running = ls.filter((r) => r.is_current), ended = ls.filter((r) => !r.is_current);
+    const acc = accs.find((a) => a.id === l.account_id);
+    body.append(info([
+      ['Delivers to', addrOf(l) || '—'], ['Client (invoiced)', acc ? acc.name : h('span', { class: 'warntext' }, 'none yet: Edit location')],
+      l.delivery_contact_id ? ['Person on site', person(l.delivery_contact_id)] : null, l.delivery_notes ? ['Delivery notes', l.delivery_notes] : null,
+      l.active ? null : ['Status', 'inactive']]),
+    h('div', { class: 'btns wbtns' },
+      l.active ? h('button', { class: 'primary', onclick: () => newLine({ id: l.id, label: `${c.name} — ${l.name}` }, after) }, '+ Order line') : null,
+      l.active ? h('button', { onclick: () => closeDaysDialog(dayScope({ location: l, locIds: [l.id], label: `${l.name} (${c.name})` }), after) }, '📅 Edit a day') : null,
+      h('button', { onclick: () => editLocation(c, l, accs, contacts, after) }, simple ? 'Edit address' : 'Edit location')),
+    h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Orders'),
+      running.length ? running.map((r) => lineRow(r, after)) : h('div', { class: 'muted small' }, 'No running orders.'),
+      ended.length ? h('details', { class: 'endedlines' }, h('summary', {}, `Ended order lines (${ended.length})`), ended.map((r) => lineRow(r, after))) : null),
+    changedList(closedFor(l), win, 'loc', l.id));
   };
-  const totalInv = liveAccs.reduce((s2, a) => { const n = live.filter((l) => l.account_id === a.id).length; return s2 + (n ? (a.invoice_per_location ? n : 1) : 0); }, 0);
-  const closedPanel = k.closed.length ? h('div', { class: 'panel closedp' }, h('div', { class: 'head' }, '📅 Changed days ahead',
-    h('span', { class: 'muted' }, 'the order is different on these days')),
-  k.closed.map((x) => h('div', { class: 'locrow' }, h('div', { class: 'grow' }, h('b', {}, dateRange(x.from_date, x.to_date)), ' · ',
-    x.location_id ? `location ${x.location_name}` : x.account_id && !simple ? `client ${x.account_name}` : 'the whole customer',
-    x.partial ? '' : h('span', { class: 'badge warn' }, 'everything cancelled'),
-    x.reason ? h('span', { class: 'muted' }, ' · ' + x.reason) : null,
-    x.partial ? h('div', { class: 'small' }, (x.lines || []).map((ln) => h('span', { class: 'chip-s', style: 'margin:2px 4px 0 0;display:inline-block' }, ln.product,
-      x.location_id || !ln.location ? '' : ` (${ln.location})`, ': ', ln.quantity ? `${ln.usual} → ${ln.quantity}` : 'removed'))) : null,
-    h('div', { class: 'muted small' }, [x.deliveries ? `${x.deliveries} deliver${x.deliveries === 1 ? 'y' : 'ies'} removed` : '',
-      x.changed ? `${x.changed} made smaller` : ''].filter(Boolean).join(', ') || 'nothing scheduled yet', x.value ? ` (${money(x.value)} less)` : '', ' so far')),
-  h('div', { class: 'btns' }, x.from_date === x.to_date ? h('button', { onclick: () => {
-    const lids = x.location_id ? [x.location_id] : live.filter((l) => !x.account_id || l.account_id === x.account_id).map((l) => l.id);
-    closeDaysDialog({ lines: k.lines, closed: k.closed, locs: locations, company: c, account: x.account_id ? accs.find((a) => a.id === x.account_id) : null,
-      location: x.location_id ? locations.find((l) => l.id === x.location_id) : null, locIds: lids,
-      label: x.location_id ? `${x.location_name} (${c.name})` : x.account_id ? `${x.account_name} (${c.name})` : `all of ${c.name}` }, reload, x.from_date);
-  } }, 'Edit') : null, h('button', { onclick: async () => {
-    if (!confirm(`Undo this change? The deliveries on ${dateRange(x.from_date, x.to_date)} go back to the usual order.`)) return;
-    try { const n = await q(sb.rpc('reopen_days', { p_id: x.id })); toast(`${n} deliver${n === 1 ? 'y' : 'ies'} back to the usual order`); await reload(); } catch (err) { fail(err); }
-  } }, 'Undo'))))) : null;
-  const peoplePanel = h('details', { class: 'others' }, h('summary', {}, `People (${contacts.length}): client contacts and delivery contacts`),
-    contacts.map((p) => h('div', { class: 'locrow' }, h('div', { class: 'grow' }, personName(p), p.active ? null : h('span', { class: 'badge' }, 'inactive'),
-      h('div', { class: 'muted small' }, [p.email, p.phone].filter(Boolean).join(' · ') || 'no e-mail or phone',
-        (() => { const roles = [...accs.filter((a) => a.contact_id === p.id).map((a) => 'client ' + a.name), ...locations.filter((l) => l.delivery_contact_id === p.id).map((l) => 'on site at ' + l.name)];
-          return roles.length ? ' · ' + roles.join(', ') : ''; })())),
-    h('div', { class: 'btns' }, h('button', { onclick: () => editPerson(c, p, reload) }, 'Edit')))),
-    h('div', { class: 'locrow' }, h('button', { onclick: () => editPerson(c, null, reload) }, '+ Person')));
-  // "How the ordering is set up": company on top, its clients under it, each client's locations under the client.
-  // Tap a tile to go to it below. Up to 6 clients as a pyramid; more clients wrap inside one bracket.
+
+  // The diagram.
   const locStats = (l) => {
     const reg = linesAt(l.id).filter((r) => r.is_current && r.frequency !== 'once' && r.start_date <= today);
     return { trays: reg.reduce((s2, r) => s2 + linePerWeek(r) * r.quantity, 0), days: new Set(reg.flatMap((r) => r.weekdays || [])),
       any: linesAt(l.id).some((r) => r.is_current) };
   };
-  const goTo = (sel, fallback) => {
-    const el = box.querySelector(sel) || (fallback && box.querySelector(fallback));
-    if (!el) return;
-    if (el.tagName === 'DETAILS') el.open = true;
-    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
-  };
+  const locText = (l) => `${l.name} ${addrOf(l)} ${l.postcode || ''} ${person(l.delivery_contact_id) || ''} ${linesAt(l.id).filter((r) => r.is_current).map((r) => r.product_name).join(' ')}`.toLowerCase();
+  const accText = (a) => `${a.name} ${a.invoice_email || ''} ${a.reference || ''} ${person(a.contact_id) || ''}`.toLowerCase();
   const leaf = (l) => {
     const st = locStats(l), cl = closedFor(l);
-    return h('div', { class: 'tleaf' }, h('button', { type: 'button', class: 'tnode t-lo', title: [l.address_line1, l.city].filter(Boolean).join(', '),
-      onclick: () => goTo(`[data-loc="${l.id}"]`, '.simpleloc') },
-    h('span', { class: 'tkind' }, 'Location'), h('b', {}, simple ? (l.address_line1 || l.name) : l.name),
-    h('span', { class: 'tsub' }, st.trays ? `${Math.round(st.trays * 10) / 10} tray${st.trays === 1 ? '' : 's'}/wk · ${daysRun(st.days)}` : st.any ? 'once-off order' : 'no orders'),
-    cl.length ? h('span', { class: 'tflag' }, (cl[0].partial ? 'less on ' : 'nothing on ') + niceDate(cl[0].from_date)) : null));
+    return h('div', { class: 'tleaf' }, h('button', { type: 'button', class: 'tnode t-lo' + (hit && linesAt(l.id).some(hit) ? ' thit' : ''), title: addrOf(l), onclick: () => openLoc(l) },
+      h('span', { class: 'tkind' }, 'Location'), h('b', {}, simple ? (l.address_line1 || l.name) : l.name),
+      h('span', { class: 'tsub' }, st.trays ? `${Math.round(st.trays * 10) / 10} tray${st.trays === 1 ? '' : 's'}/wk · ${daysRun(st.days)}` : st.any ? 'once-off order' : 'no orders'),
+      cl.length ? h('span', { class: 'tflag' }, (cl[0].partial ? 'less on ' : 'nothing on ') + niceDate(cl[0].from_date)) : null));
   };
-  const addLeaf = (a) => h('div', { class: 'tleaf' }, h('button', { type: 'button', class: 'tnode t-add', onclick: () => editLoc({ account_id: a.id, name: '', address_line1: '' }) }, '+ Location'));
-  const wideTree = liveAccs.length + (orphans.some((l) => l.active) ? 1 : 0) + 1 > 7;
-  const clientCol = (a) => {
-    const mine = live.filter((l) => l.account_id === a.id);
-    const off = locations.filter((l) => l.account_id === a.id && !l.active).length;
-    return h('div', { class: 'tcol' }, h('button', { type: 'button', class: 'tnode t-cl', onclick: () => goTo(`[data-client="${a.id}"]`, '.simplecard') },
-      h('span', { class: 'tkind' }, 'Client'), h('b', {}, a.name),
-      h('span', { class: 'tsub' }, a.invoice_email ? '🧾 ' + a.invoice_email : 'no invoice e-mail'),
-      h('span', { class: 'tsub' }, mine.length > 1 ? (a.invoice_per_location ? `${mine.length} invoices a month` : '1 invoice a month, all locations') : mine.length ? '1 invoice a month' : 'no locations')),
-    h('div', { class: 'tlocs' }, mine.map(leaf), wideTree ? null : addLeaf(a)),
-    off ? h('div', { class: 'tsub tcenter' }, `+ ${off} inactive location${off === 1 ? '' : 's'}`) : null);
+  const addLeaf = (a) => h('div', { class: 'tleaf' }, h('button', { type: 'button', class: 'tnode t-add', onclick: () => editLocation(c, { account_id: a.id, name: '', address_line1: '' }, accs, contacts, reload) }, '+ Location'));
+  const tq = h('input', { type: 'search', class: 'tsearch', placeholder: 'Search this customer: client, location, address, product…',
+    value: state.treeQ && state.treeQ.co === c.id ? state.treeQ.q : (o.search && !c.name.toLowerCase().includes(o.search) ? o.search : '') });
+  const treeBox = h('div', { class: 'tree' });
+  const drawTree = () => {
+    const s = tq.value.trim().toLowerCase();
+    state.treeQ = { co: c.id, q: tq.value };
+    const pick = (a, ls) => { if (!s || accText(a).includes(s)) return ls; return ls.filter((l) => locText(l).includes(s)); };
+    const wide = liveAccs.length + (orphans.length ? 1 : 0) + 1 > 7;
+    const cols = [];
+    for (const a of liveAccs) {
+      const mine = live.filter((l) => l.account_id === a.id), shown = pick(a, mine);
+      if (s && !shown.length && !accText(a).includes(s)) continue;
+      const off = locations.filter((l) => l.account_id === a.id && !l.active).length;
+      cols.push(h('div', { class: 'tcol' }, h('button', { type: 'button', class: 'tnode t-cl', onclick: () => openClient(a) },
+        h('span', { class: 'tkind' }, 'Client'), h('b', {}, a.name),
+        h('span', { class: 'tsub' }, a.invoice_email ? '🧾 ' + a.invoice_email : 'no invoice e-mail'),
+        h('span', { class: 'tsub' }, mine.length > 1 ? (a.invoice_per_location ? `${mine.length} invoices a month` : '1 invoice a month, all locations') : mine.length ? '1 invoice a month' : 'no locations')),
+      h('div', { class: 'tlocs' }, shown.map(leaf), wide || s ? null : addLeaf(a)),
+      s && shown.length < mine.length ? h('div', { class: 'tsub tcenter' }, `${mine.length - shown.length} more not matching`) : off && !s ? h('div', { class: 'tsub tcenter' }, `+ ${off} inactive location${off === 1 ? '' : 's'}`) : null));
+    }
+    const orph = orphans.filter((l) => !s || locText(l).includes(s));
+    if (orph.length) cols.push(h('div', { class: 'tcol' }, h('div', { class: 'tnode t-bad' }, h('span', { class: 'tkind' }, 'No client'),
+      h('b', {}, 'Locations without a client'), h('span', { class: 'tsub' }, 'Tap one, Edit location, choose its client')), h('div', { class: 'tlocs' }, orph.map(leaf))));
+    if (!s) cols.push(h('div', { class: 'tcol' }, h('button', { type: 'button', class: 'tnode t-add', onclick: () => editAccount(c, null, contacts, reload) }, '+ Client')));
+    const SHOW = 8;
+    let moreBtn = null;
+    if (wide && !s && cols.length > SHOW + 1) {
+      cols.forEach((el, i) => { if (i >= SHOW && i < cols.length - 1) el.style.display = 'none'; });
+      moreBtn = h('div', { class: 'tcenter' }, h('button', { type: 'button', onclick: () => { cols.forEach((el) => { el.style.display = ''; }); moreBtn.remove(); } },
+        `Show all ${liveAccs.length} clients ▾`));
+    }
+    const offAccs = accs.length - liveAccs.length;
+    treeBox.replaceChildren(...[
+      h('button', { type: 'button', class: 'tnode t-co', onclick: openCompany }, h('span', { class: 'tkind' }, 'Company'), h('b', {}, c.name),
+        h('span', { class: 'tsub' }, k.trays ? `${Math.round(k.trays * 10) / 10} trays a week · ${money(k.value)}` : 'nothing running'),
+        k.closed.length ? h('span', { class: 'tflag' }, `${k.closed.length} changed day${k.closed.length === 1 ? '' : 's'} ahead`) : null),
+      h('div', { class: 'tvline' }),
+      s && !cols.length ? h('div', { class: 'empty' }, `Nothing at ${c.name} matches "${tq.value.trim()}".`) : h('div', { class: 'trow' + (wide && (!s || cols.length > 7) ? ' wrap' : '') }, cols),
+      moreBtn,
+      offAccs && !s ? h('div', { class: 'muted small tcenter' }, `+ ${offAccs} inactive client${offAccs === 1 ? '' : 's'}`) : null,
+      h('div', { class: 'muted small tcenter', style: 'margin-top:10px' }, 'Client = who gets the invoices and statement · Location = where we deliver. Tap a tile to see or change it.')].filter(Boolean));
   };
-  const orphanCol = orphans.filter((l) => l.active).length ? h('div', { class: 'tcol' }, h('div', { class: 'tnode t-bad' }, h('span', { class: 'tkind' }, 'No client'),
-    h('b', {}, 'Locations without a client'), h('span', { class: 'tsub' }, 'Edit location to choose its client')), h('div', { class: 'tlocs' }, orphans.filter((l) => l.active).map(leaf))) : null;
-  const cols = [...liveAccs.map(clientCol), orphanCol, h('div', { class: 'tcol' }, h('button', { type: 'button', class: 'tnode t-add', onclick: () => editAccount(c, null, contacts, reload) }, '+ Client'))].filter(Boolean);
-  const offAccs = accs.length - liveAccs.length;
-  const wide = wideTree;
-  const SHOW = 8;
-  const row = h('div', { class: 'trow' + (wide ? ' wrap' : '') }, cols);
-  let moreBtn = null;
-  if (wide && cols.length > SHOW + 1) {
-    cols.forEach((el, i) => { if (i >= SHOW && i < cols.length - 1) el.style.display = 'none'; });
-    moreBtn = h('div', { class: 'tcenter' }, h('button', { type: 'button', onclick: () => {
-      cols.forEach((el) => { el.style.display = ''; }); moreBtn.remove();
-    } }, `Show all ${liveAccs.length} clients ▾`));
-  }
-  const treePanel = h('div', { class: 'panel' }, h('div', { class: 'head' }, 'How the ordering is set up',
+  tq.addEventListener('input', debounce(drawTree, 150));
+  drawTree();
+  box.replaceChildren(h('div', { class: 'detail' }, h('div', { class: 'panel' }, h('div', { class: 'head' }, 'How the ordering is set up',
     h('span', { class: 'muted' }, `${liveAccs.length} client${liveAccs.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'} · ${totalInv} invoice${totalInv === 1 ? '' : 's'} a month`)),
-  h('div', { class: 'tree' },
-    h('div', { class: 'tnode t-co' }, h('span', { class: 'tkind' }, 'Company'), h('b', {}, c.name),
-      h('span', { class: 'tsub' }, k.trays ? `${Math.round(k.trays * 10) / 10} trays a week · ${money(k.value)}` : 'nothing running')),
-    h('div', { class: 'tvline' }),
-    row, moreBtn,
-    offAccs ? h('div', { class: 'muted small tcenter' }, `+ ${offAccs} inactive client${offAccs === 1 ? '' : 's'}`) : null,
-    h('div', { class: 'muted small tcenter', style: 'margin-top:10px' }, 'Client = who gets the invoices and statement · Location = where we deliver. Tap a tile to see its orders below.')));
-  let body;
-  if (simple) {
-    // One client, one location: one card. The location stays visible; more locations or clients are an option.
-    const a = accs[0], l = locations[0];
-    body = h('div', { class: 'panel simplecard' }, h('div', { class: 'head' }, 'Client & orders'),
-      a ? accHead(a, [h('button', { onclick: () => editAccount(c, a, contacts, reload) }, 'Edit client')])
-        : h('div', { class: 'locinfo' }, h('button', { class: 'primary', onclick: () => editAccount(c, null, contacts, reload) }, '+ Client')),
-      l ? h('div', { class: 'simpleloc' }, h('div', { class: 'simplehead' }, locSummary(l, true)), locInside(l, true))
-        : a ? h('div', { class: 'locinfo' }, h('button', { class: 'primary', onclick: () => editLoc({ account_id: a.id, name: c.name, address_line1: '' }) }, '+ Location')) : null,
-      a && l ? h('div', { class: 'growbar' }, h('span', { class: 'muted small' }, 'Delivers to more than one place, or invoices more than one person?'),
-        h('button', { onclick: () => editLoc({ account_id: a.id, name: '', address_line1: '' }) }, '+ Add a location'),
-        h('button', { onclick: () => editAccount(c, null, contacts, reload) }, '+ Add a client')) : null,
-      peoplePanel);
-  } else {
-    body = h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Clients, locations & orders',
-      h('span', { class: 'muted' }, `${accs.length} client${accs.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'}`),
-      h('span', { class: 'spacer', style: 'flex:1' }), h('button', { class: 'primary', onclick: () => editAccount(c, null, contacts, reload) }, '+ Client')),
-    orphans.length ? h('div', { class: 'client' }, h('div', { class: 'clienthead' }, h('div', { class: 'grow' }, h('b', { class: 'warntext' }, 'Locations without a client'),
-      h('div', { class: 'muted small' }, 'Every location must belong to a client: Edit location and choose its client.'))), orphans.map(locBlock)) : null,
-    accs.length ? accs.map(accBlock) : h('div', { class: 'empty' }, 'No clients yet.'),
-    peoplePanel);
+  h('div', { class: 'tsearchbar' }, tq), treeBox)));
+  // Re-open the window a change was made from.
+  const r = state.reopen;
+  if (r && r.co === c.id) {
+    state.reopen = null;
+    if (r.kind === 'co') openCompany();
+    else if (r.kind === 'acc') { const a = accs.find((x) => x.id === r.id); if (a) openClient(a); }
+    else if (r.kind === 'loc') { const l = locations.find((x) => x.id === r.id); if (l) openLoc(l); }
   }
-  box.replaceChildren(h('div', { class: 'detail' },
-    h('div', { class: 'panel co-panel' }, h('div', { class: 'head' }, h('span', { class: 'kind k-co' }, 'Company'), c.name, h('span', { class: 'spacer', style: 'flex:1' }),
-      live.length > 1 ? h('button', { onclick: () => closeDaysDialog({ lines: k.lines, closed: k.closed, locs: locations, company: c, locIds: live.map((l) => l.id), label: `all of ${c.name}` }, reload) }, '📅 Edit a day') : null,
-      h('button', { onclick: () => editCompany(c, reload) }, 'Edit company')),
-    h('div', { style: 'padding:12px 14px;display:grid;gap:4px' },
-      h('div', {}, h('span', { class: 'muted' }, 'Orders: '), k.trays ? `${Math.round(k.trays * 10) / 10} trays a week, ${money(k.value)} a week` : 'nothing running'),
-      h('div', {}, h('span', { class: 'muted' }, 'Invoicing: '), c.invoicing === 'manual' ? 'by hand' : 'monthly', ` · ${totalInv} invoice${totalInv === 1 ? '' : 's'} a month`),
-      c.vat_number ? h('div', {}, h('span', { class: 'muted' }, 'VAT number: '), c.vat_number) : null,
-      h('div', {}, h('span', { class: 'muted' }, 'Address (invoices): '), [c.billing_line1, c.billing_line2, c.billing_city, c.billing_postcode].filter(Boolean).join(', ')
-        || h('span', { class: 'warntext' }, 'none yet: Edit company')),
-      c.accounting_ref ? h('div', { class: 'muted' }, 'Accounting ID: ' + c.accounting_ref) : null)),
-    treePanel, closedPanel, body));
 }
 
 // Edit a day (Shane, 3 Dec 2026): pick the day; that day's order is listed and staff change quantities, remove products
