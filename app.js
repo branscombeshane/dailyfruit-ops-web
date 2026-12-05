@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-05.12';
+const APP_VERSION = '2026-12-05.13';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1052,23 +1052,15 @@ function showCompany(k, box, o) {
       h('button', { class: 'primary', onclick: () => editCompany(c, redo(win, 'co')) }, 'Edit company'),
       live.length ? h('button', { onclick: () => closeDaysDialog(dayScope(simple ? { location: live[0], locIds: [live[0].id], label: c.name } : { locIds: live.map((l) => l.id), label: `all of ${c.name}` }), redo(win, 'co')) }, '📅 Edit a day') : null,
       h('button', { onclick: () => editAccount(c, null, contacts, redo(win, 'co')) }, '+ Client')),
-    changedList(k.closed, win, 'co'),
-    h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, `People (${contacts.length})`),
-      contacts.map((p) => h('div', { class: 'locrow' }, h('div', { class: 'grow' }, personName(p), p.active ? null : h('span', { class: 'badge' }, 'inactive'),
-        h('div', { class: 'muted small' }, [p.email, p.phone].filter(Boolean).join(' · ') || 'no e-mail or phone',
-          (() => { const roles = [...accs.filter((a) => a.contact_id === p.id).map((a) => 'client ' + a.name), ...locations.filter((l) => l.delivery_contact_id === p.id).map((l) => 'on site at ' + l.name)];
-            return roles.length ? ' · ' + roles.join(', ') : ''; })())),
-      h('div', { class: 'btns' }, h('button', { onclick: () => editPerson(c, p, redo(win, 'co')) }, 'Edit')))),
-      h('div', { class: 'locrow' }, h('button', { onclick: () => editPerson(c, null, redo(win, 'co')) }, '+ Person'))));
+    changedList(k.closed, win, 'co'));
   };
   const openClient = (a) => {
     let win;
     const body = h('div', { class: 'wbody' });
     win = dialog(`Client · ${a.name}`, body, [{ label: 'Close' }]); win.classList.add('wide');
     const mine = live.filter((l) => l.account_id === a.id);
-    const who = person(a.contact_id);
     put(body, info([
-      ['Company', c.name], who ? ['Person', who] : null,
+      ['Company', c.name],
       ['Invoices and statements to', a.invoice_email || h('span', { class: 'warntext' }, 'no e-mail yet')],
       a.reference ? ['Reference on the invoice', a.reference] : null,
       ['Invoices', mine.length > 1 ? (a.invoice_per_location ? `${mine.length} a month, one per location` : `1 a month, ${mine.length} locations as line items`) : mine.length ? '1 a month' : 'none (no locations yet)'],
@@ -1091,7 +1083,7 @@ function showCompany(k, box, o) {
     const acc = accs.find((a) => a.id === l.account_id);
     put(body, info([
       ['Delivers to', addrOf(l) || '—'], ['Client (invoiced)', acc ? acc.name : h('span', { class: 'warntext' }, 'none yet: Edit location')],
-      l.delivery_contact_id ? ['Person on site', person(l.delivery_contact_id)] : null, l.delivery_notes ? ['Delivery notes', l.delivery_notes] : null,
+l.delivery_notes ? ['Delivery notes', l.delivery_notes] : null,
       l.active ? null : ['Status', 'inactive']]),
     h('div', { class: 'btns wbtns' },
       l.active ? h('button', { class: 'primary', onclick: () => newLine({ id: l.id, label: `${c.name} — ${l.name}` }, after) }, '+ Order line') : null,
@@ -1319,7 +1311,7 @@ function closeDaysDialog(scope, after, startDay) {
 function newCustomer(after) {
   const name = h('input', { required: true });
   const vatNo = h('input', { placeholder: 'empty if none' });
-  const first = h('input'), last = h('input'), email = h('input', { type: 'email' }), phone = h('input');
+  const accName = h('input', { placeholder: 'empty = the company name' }), email = h('input', { type: 'email' });
   const b1 = h('input'), b2 = h('input'), bcity = h('input'), bpc = h('input');
   const locName = h('input', { placeholder: 'e.g. Head office (empty = the company name)' });
   const a1 = h('input'), a2 = h('input'), city = h('input'), pc = h('input');
@@ -1331,9 +1323,8 @@ function newCustomer(after) {
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-co' }, 'Company'), 'the business, its address goes on the invoices'),
     h('div', { class: 'grid2' }, field('Company name', name), field('VAT number', vatNo)),
     field('Address (on the invoices)', b1), field('Address line 2', b2), h('div', { class: 'grid2' }, field('City', bcity), field('Postcode', bpc)),
-    h('div', { class: 'formsec' }, h('span', { class: 'kind k-cl' }, 'Client'), 'who gets the invoices: the company itself, or a person'),
-    h('div', { class: 'grid2' }, field('First name (optional)', first), field('Last name', last)),
-    h('div', { class: 'grid2' }, field('E-mail for invoices and statements', email), field('Phone', phone)),
+    h('div', { class: 'formsec' }, h('span', { class: 'kind k-cl' }, 'Client'), 'who gets the invoices (the company itself, or e.g. a department or person)'),
+    h('div', { class: 'grid2' }, field('Client name (on the invoices)', accName), field('E-mail for invoices and statements', email)),
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-lo' }, 'Location'), 'where we deliver'),
     field('Location name', locName), h('label', {}, same, ' Deliver to the company address'), otherAddr,
     h('div', { class: 'muted small' }, 'More locations or separately invoiced clients can be added afterwards.')),
@@ -1349,14 +1340,7 @@ function newCustomer(after) {
     const co = await q(sb.from('companies').insert({ branch_id: bid, name: n,
       vat_number: vatNo.value.trim() || null,
       billing_line1: b1.value.trim(), billing_line2: t(b2), billing_city: t(bcity), billing_postcode: t(bpc) }).select('*').single());
-    let contactId = null;
-    if (first.value.trim()) {
-      const p = await q(sb.from('contacts').insert({ branch_id: bid, company_id: co.id, first_name: first.value.trim(), last_name: last.value.trim() || null,
-        email: email.value.trim() || null, phone: phone.value.trim() || null }).select('id').single());
-      contactId = p.id;
-    }
-    const accName = first.value.trim() ? `${first.value.trim()} ${last.value.trim()}`.trim() : n;
-    const acc = await q(sb.from('accounts').insert({ branch_id: bid, company_id: co.id, name: accName, contact_id: contactId,
+    const acc = await q(sb.from('accounts').insert({ branch_id: bid, company_id: co.id, name: accName.value.trim() || n,
       invoice_email: email.value.trim() || null }).select('id').single());
     await q(sb.from('locations').insert({ branch_id: bid, company_id: co.id, account_id: acc.id, name: locName.value.trim() || n, ...addr }));
     toast('Customer saved: add their order on the location'); await after(co.id);
@@ -1385,70 +1369,28 @@ function editCompany(c, after) {
 
 // A client = a billing account: name (a person or a cost centre), the person it is for, where invoices and statements go,
 // a reference for the invoice, one invoice or one per location.
+// A client: who gets the invoices and statement. Just a name and where the invoices go (Shane, 5 Dec 2026: no separate
+// "people"; old clients keep their link to a contact in the database, it is simply not shown).
 function editAccount(company, a, contacts, after) {
   a = a || { name: '', active: true, invoice_per_location: false };
-  const name = h('input', { value: a.name, placeholder: 'e.g. Susan Paul, or CC 1279' });
-  const people = contacts.filter((p) => p.active || p.id === a.contact_id);
-  const who = h('select', {}, h('option', { value: '' }, '— nobody / the company —'), people.map((p) => h('option', { value: p.id, selected: p.id === a.contact_id }, personName(p))),
-    h('option', { value: 'new' }, '+ New person…'));
-  const nf = h('input', { placeholder: 'First name' }), nl = h('input', { placeholder: 'Last name' }), ne = h('input', { type: 'email', placeholder: 'E-mail' }), np = h('input', { placeholder: 'Phone' });
-  const newBox = h('div', { class: 'grid2', style: 'display:none' }, nf, nl, ne, np);
+  const name = h('input', { value: a.name, placeholder: 'e.g. Susan Paul, Finance department, or the company name' });
   const email = h('input', { value: a.invoice_email || '', placeholder: 'several: separate with commas' });
   const ref = h('input', { value: a.reference || '', placeholder: 'cost centre / PO number (optional)' });
   const split = h('select', {}, h('option', { value: 'one', selected: !a.invoice_per_location }, 'One invoice a month, each location as line items'),
     h('option', { value: 'per', selected: !!a.invoice_per_location }, 'One invoice per location'));
   const active = h('input', { type: 'checkbox', checked: a.active });
-  who.addEventListener('change', () => {
-    newBox.style.display = who.value === 'new' ? '' : 'none';
-    const p = people.find((x) => String(x.id) === who.value);
-    if (p && !name.value.trim()) name.value = personName(p);
-    if (p && p.email && !email.value.trim()) email.value = p.email;
-  });
   dialog(a.id ? 'Edit client' : 'New client', h('div', { style: 'display:grid;gap:10px' },
     h('div', { class: 'muted small' }, `A client of ${company.name} gets their own invoices and statement.`),
-    field('Person it is for', who), newBox, field('Client name (on the invoice and statement)', name),
+    field('Client name (on the invoice and statement)', name),
     h('div', { class: 'grid2' }, field('Invoices and statements e-mailed to', email), field('Reference on the invoice', ref)),
     field('Invoices', split), h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
-    let contactId = who.value && who.value !== 'new' ? Number(who.value) : null;
-    if (who.value === 'new') {
-      if (!nf.value.trim()) throw new Error('Type the new person\'s first name');
-      const p = await q(sb.from('contacts').insert({ branch_id: company.branch_id, company_id: company.id, first_name: nf.value.trim(),
-        last_name: nl.value.trim() || null, email: ne.value.trim() || null, phone: np.value.trim() || null }).select('id').single());
-      contactId = p.id;
-      if (!name.value.trim()) name.value = `${nf.value.trim()} ${nl.value.trim()}`.trim();
-      if (!email.value.trim() && ne.value.trim()) email.value = ne.value.trim();
-    }
     if (!name.value.trim()) throw new Error('Give the client a name');
-    const row = { name: name.value.trim(), contact_id: contactId, invoice_email: email.value.trim() || null, reference: ref.value.trim() || null,
+    const row = { name: name.value.trim(), invoice_email: email.value.trim() || null, reference: ref.value.trim() || null,
       invoice_per_location: split.value === 'per', active: active.checked };
-    try {
-      if (a.id) await q(sb.from('accounts').update(row).eq('id', a.id));
-      else await q(sb.from('accounts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
-    } catch (err) {
-      // Don't leave a new person behind without the client they were made for.
-      if (who.value === 'new' && contactId) { await sb.from('contacts').delete().eq('id', contactId); }
-      throw new Error('The client was not saved: ' + (err.message || err));
-    }
+    if (a.id) await q(sb.from('accounts').update(row).eq('id', a.id));
+    else await q(sb.from('accounts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
     toast('Client saved'); await after();
-  } }]);
-}
-
-// A person: a client's contact or the person on site at a location.
-function editPerson(company, p, after) {
-  p = p || { first_name: '', active: true };
-  const first = h('input', { value: p.first_name }), last = h('input', { value: p.last_name || '' });
-  const email = h('input', { type: 'email', value: p.email || '' }), phone = h('input', { value: p.phone || '' });
-  const active = h('input', { type: 'checkbox', checked: p.active });
-  dialog(p.id ? 'Edit person' : 'New person', h('div', { style: 'display:grid;gap:10px' },
-    h('div', { class: 'grid2' }, field('First name', first), field('Last name', last)), h('div', { class: 'grid2' }, field('E-mail', email), field('Phone', phone)),
-    h('label', { class: 'muted' }, active, ' active')),
-  [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
-    if (!first.value.trim()) throw new Error('First name is required');
-    const row = { first_name: first.value.trim(), last_name: last.value.trim() || null, email: email.value.trim() || null, phone: phone.value.trim() || null, active: active.checked };
-    if (p.id) await q(sb.from('contacts').update(row).eq('id', p.id));
-    else await q(sb.from('contacts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
-    toast('Saved'); await after();
   } }]);
 }
 
@@ -1459,22 +1401,20 @@ function editLocation(company, l, accounts, contacts, after) {
   const accs = accounts.filter((a) => a.active || a.id === l.account_id);
   const acc = h('select', {}, accs.length === 1 ? null : h('option', { value: '' }, '— choose —'),
     accs.map((a) => h('option', { value: a.id, selected: a.id === l.account_id || accs.length === 1 }, a.name)));
-  const people = contacts.filter((c) => c.active || c.id === l.delivery_contact_id);
-  const deliv = h('select', {}, h('option', { value: '' }, '— the client\'s contact / none —'), people.map((c) => h('option', { value: c.id, selected: c.id === l.delivery_contact_id }, personName(c))));
   const active = h('input', { type: 'checkbox', checked: l.active });
   dialog(l.id ? 'Edit location' : 'New location', h('div', { style: 'display:grid;gap:10px' }, field('Name (e.g. "Building A")', name),
     company.billing_line1 ? h('div', {}, h('button', { type: 'button', onclick: () => {
       a1.value = company.billing_line1 || ''; a2.value = company.billing_line2 || ''; city.value = company.billing_city || ''; pc.value = company.billing_postcode || '';
     } }, 'Same as the company address'), h('span', { class: 'muted small' }, ' ' + [company.billing_line1, company.billing_city].filter(Boolean).join(', '))) : null,
     field('Address', a1), field('Address line 2', a2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
-    h('div', { class: 'grid2' }, field('Client (invoiced for this location)', acc), field('Person on site (optional)', deliv)),
+    field('Client (invoiced for this location)', acc),
     field('Delivery notes', notes), h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim() || !a1.value.trim()) throw new Error('Name and address are required');
     if (!acc.value) throw new Error('Choose the client this location belongs to');
     const row = { name: name.value.trim(), address_line1: a1.value.trim(), address_line2: a2.value.trim() || null, city: city.value.trim() || null,
       postcode: pc.value.trim() || null, delivery_notes: notes.value.trim() || null, account_id: Number(acc.value),
-      delivery_contact_id: deliv.value ? Number(deliv.value) : null, active: active.checked };
+      active: active.checked };
     if (l.id) await q(sb.from('locations').update(row).eq('id', l.id));
     else await q(sb.from('locations').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
     toast('Saved'); await after();
