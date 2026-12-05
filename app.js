@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-05.8';
+const APP_VERSION = '2026-12-05.9';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1732,13 +1732,53 @@ async function viewStaff(main) {
       toast('Saved'); renderTab();
     } }]);
   };
-  main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Users')),
-    h('p', { class: 'note' }, 'To add someone: in Supabase go to Authentication → Users → Invite user and enter their e-mail. They then appear below without access: click them to give them a name and branches.'),
+  // Add a user (or send a new sign-in link): the database hands out a one-time ticket (admins only), the staff function
+  // makes the login, gives the access and e-mails the link (Shane, 5 Dec 2026).
+  const sendInvite = async (args) => {
+    const ticket = await q(sb.rpc('staff_invite_ticket', args));
+    const res = await fetch(window.DFO_CONFIG.url + '/functions/v1/staff', { method: 'POST', body: JSON.stringify({ action: 'invite', ticket }) });
+    const r = await res.json().catch(() => ({ ok: false, error: 'The server did not answer properly (HTTP ' + res.status + ').' }));
+    if (!r.ok) throw new Error(r.error || 'Failed');
+    const d = r.data || {};
+    const copy = h('button', { onclick: async () => { try { await navigator.clipboard.writeText(d.link); toast('Link copied'); } catch { toast('Could not copy - select the link and copy it', true); } } }, 'Copy link');
+    dialog(d.resend ? 'New sign-in link: ' + d.email : 'User added: ' + (d.name || d.email), h('div', { style: 'display:grid;gap:10px' },
+      d.emailed ? h('p', {}, `E-mailed to ${d.email}. They click the link, choose a password and are in.`)
+        : h('p', { class: 'warntext' }, `The e-mail did not go out${d.mailError ? ' (' + d.mailError + ')' : ''}. Send them this link yourself (WhatsApp is fine):`),
+      d.link ? h('div', { class: 'small muted', style: 'word-break:break-all;user-select:all' }, d.link) : null,
+      d.link ? h('div', { class: 'small muted' }, 'The link works once and does not last long (it can run out within an hour). If it has, "Send a new link" on their row makes a fresh one.') : null),
+      [...(d.link ? [{ label: 'Copy link', run: async () => { copy.click(); return false; } }] : []), { label: 'Close', class: 'primary' }]);
+    renderTab();
+  };
+  const add = () => {
+    const email = h('input', { type: 'email', autocomplete: 'off' }), name = h('input', {}), admin = h('input', { type: 'checkbox' });
+    const schools = h('select', {}, [['none', 'No access'], ['print', 'Print only: driver schedules and PODs (no prices; a week once it is released)'], ['full', 'Full: prices, quotes, setup']]
+      .map(([v, l]) => h('option', { value: v }, l)));
+    const boxes = state.branches.map((b) => h('input', { type: 'checkbox', value: b.id }));
+    dialog('Add a user', h('div', { style: 'display:grid;gap:10px' }, field('E-mail (their login)', email), field('Name', name),
+      h('div', { class: 'field' }, 'Branches', h('div', { class: 'days' }, boxes.map((c, i) => h('label', {}, c, state.branches[i].name)))),
+      h('label', { class: 'muted' }, admin, ' admin (can manage users and delete records)'),
+      field('Schools (the feeding scheme section; admins always have full access)', schools),
+      h('div', { class: 'small muted' }, 'For the admin team who print the drivers\' schedules and PODs: no branches, Schools "Print only". They see only the Schools tab, and a week only once you have confirmed the prices and sent the quotes to Sage.'),
+      h('div', { class: 'small muted' }, 'They get an e-mail with a link to choose their password.')),
+    [{ label: 'Cancel' }, { label: 'Add and send the link', class: 'primary', run: async () => {
+      if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.value.trim())) throw new Error('Type their e-mail address');
+      if (!name.value.trim()) throw new Error('Name is required');
+      const branchIds = boxes.filter((c) => c.checked).map((c) => Number(c.value));
+      if (!admin.checked && !branchIds.length && schools.value === 'none') throw new Error('Give them at least one branch or Schools access');
+      await sendInvite({ p_email: email.value.trim(), p_full_name: name.value.trim(), p_is_admin: admin.checked, p_branch_ids: branchIds, p_schools: schools.value, p_resend: false });
+    } }]);
+  };
+  const resend = (r) => dialog('Send a new sign-in link', h('p', {}, `Send ${r.full_name || r.email} a new link to ${r.email}? Their access stays as it is.`),
+    [{ label: 'Cancel' }, { label: 'Send', class: 'primary', run: () => sendInvite({ p_email: r.email, p_full_name: r.full_name || '', p_is_admin: false, p_branch_ids: [], p_schools: 'none', p_resend: true }) }]);
+  main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Users'), h('span', { class: 'spacer' }),
+    h('button', { class: 'primary', onclick: add }, '+ Add user')),
+    h('p', { class: 'note' }, 'Click a user to change their access. Someone who has never signed in can be sent a new link from their row.'),
     h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'E-mail'), h('th', {}, 'Branches'), h('th', {}, 'Last signed in'))),
       h('tbody', {}, rows.map((r) => h('tr', { class: 'click', onclick: () => edit(r) },
         h('td', {}, r.full_name || h('i', { class: 'muted' }, 'no access yet'), r.is_admin ? h('span', { class: 'badge green' }, 'admin') : null, !r.is_admin && schLevel.get(r.user_id) === 'full' ? h('span', { class: 'badge' }, 'schools') : null, !r.is_admin && schLevel.get(r.user_id) === 'print' ? h('span', { class: 'badge' }, 'schools: print') : null, r.full_name && !r.active ? h('span', { class: 'badge' }, 'inactive') : null),
         h('td', {}, r.email), h('td', {}, (r.branch_ids || []).map(branchName).join(', ')),
-        h('td', { class: 'muted' }, r.last_sign_in_at ? new Date(r.last_sign_in_at).toLocaleString('en-ZA') : 'never')))))));
+        h('td', { class: 'muted' }, r.last_sign_in_at ? new Date(r.last_sign_in_at).toLocaleString('en-ZA')
+          : h('span', {}, 'never ', h('button', { class: 'link', onclick: (e) => { e.stopPropagation(); resend(r); } }, 'Send a new link')))))))));
 }
 
 // ------------------------------------------------------------------------------------------------
