@@ -11,6 +11,8 @@ const DEPT_NAME = 'GAUTENG DEPARTMENT OF EDUCATION';
 const DEPT_ADDRESS = '111 COMMISSIONER STREET, JOHANNESBURG';
 
 function canSchools() { return !!(state.me && state.me.active && (state.me.is_admin || state.me.schools)); }
+// replaceChildren() would print a null / false as text: drop them.
+const schSet = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
 const schNum = (n) => Number(n || 0).toLocaleString('en-ZA', { maximumFractionDigits: 2 });
 const schPlural = (n, one, many) => `${schNum(n)} ${n === 1 ? one : (many || one + 's')}`;
 function schQty(l) {
@@ -23,7 +25,7 @@ const schCleanName = (s) => String(s == null ? '' : s).replace(/[​-‍﻿]/g, 
 function schWeekTitle(w) { return w ? `Week ${w.week_no || '?'} · ${niceDate(w.week_start)} – ${niceDate(addDays(w.week_start, 4))}` : ''; }
 
 async function viewSchools(main) {
-  if (!canSchools()) { main.replaceChildren(h('div', { class: 'empty' }, 'You do not have access to Schools. An admin can switch it on under Users.')); return; }
+  if (!canSchools()) { schSet(main, h('div', { class: 'empty' }, 'You do not have access to Schools. An admin can switch it on under Users.')); return; }
   const sub = state.schoolsSub || 'week', setup = sub !== 'week';
   const go = (k) => { state.schoolsSub = k; if (k !== 'week') state.schoolsSetup = k; renderTab(); };
   const nav = h('div', {}, h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Schools'),
@@ -101,7 +103,7 @@ async function schMark(weekId, step) { try { await q(sb.rpc('school_week_mark', 
 async function schWeekView(main, nav) {
   const base = await schBase();
   if (!base.weeks.length) {
-    main.replaceChildren(nav, h('div', { class: 'empty' }, 'No schedule yet. ', h('button', { class: 'primary', onclick: () => { state.schoolsSub = 'import'; state.schoolsSetup = 'import'; renderTab(); } }, 'Import a schedule')));
+    schSet(main, nav, h('div', { class: 'empty' }, 'No schedule yet. ', h('button', { class: 'primary', onclick: () => { state.schoolsSub = 'import'; state.schoolsSetup = 'import'; renderTab(); } }, 'Import a schedule')));
     return;
   }
   if (!base.weeks.some((w) => w.id === state.schoolWeek)) {
@@ -141,7 +143,7 @@ async function schWeekView(main, nav) {
     h('span', { class: 'stepnum' }, s.done ? '✓' : s.n), h('span', {}, h('b', {}, s.title), h('span', { class: 'small muted' }, s.text)))));
   const head = (s, extra) => h('div', { class: 'head' }, h('span', { class: 'stepnum' + (s.done ? ' done' : '') }, s.done ? '✓' : s.n), s.title, h('span', { class: 'muted hide-sm' }, ' · ' + s.text), h('span', { class: 'spacer' }), extra || null);
 
-  main.replaceChildren(nav, bar, strip,
+  schSet(main, nav, bar, strip,
     schStepPrices(base, d, cats, wp, prevProds, prevWeek, st[0], st[1], head),
     schStepInvoices(base, d, st[2], head, inv),
     schStepPrint(base, d, st[3], head),
@@ -697,7 +699,7 @@ async function schSchoolsView(main, nav) {
   };
   const count = h('span', { class: 'muted' });
   search.addEventListener('input', debounce(draw, 150)); conSel.addEventListener('change', draw);
-  main.replaceChildren(nav, h('div', { class: 'toolbar' }, search, conSel, count),
+  schSet(main, nav, h('div', { class: 'toolbar' }, search, conSel, count),
     h('p', { class: 'help muted' }, 'Schools come in with the department\'s schedule (matched by EMIS number). Tap a school for its address, map link, route and stop.'),
     h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'School'), h('th', { class: 'hide-sm' }, 'EMIS'), h('th', {}, 'Type'), h('th', { class: 'num' }, 'Learners'),
       h('th', {}, 'Contractor'), h('th', {}, 'Route'), h('th', { class: 'num' }, 'Stop'), h('th', { class: 'hide-sm' }, 'Address'))), body)));
@@ -730,7 +732,7 @@ function schEditSchool(base, s) {
 async function schRoutesView(main, nav) {
   const base = await schBase();
   const n = (rid) => base.schools.filter((s) => s.route_id === rid && s.active).length;
-  main.replaceChildren(nav, h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => schEditRoute(base, null) }, '+ Route'), h('span', { class: 'muted' }, 'Tap a route to change its day, driver or the order of its stops.')),
+  schSet(main, nav, h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => schEditRoute(base, null) }, '+ Route'), h('span', { class: 'muted' }, 'Tap a route to change its day, driver, the order of its stops, or to move schools between routes.')),
     h('div', { class: 'panel' }, base.routes.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Route'), h('th', {}, 'Day'), h('th', {}, 'Driver'), h('th', { class: 'num' }, 'Schools'), h('th', {}, 'Map'))),
       h('tbody', {}, base.routes.map((r) => h('tr', { class: 'click', onclick: () => schEditRoute(base, r) }, h('td', {}, r.name, r.active ? null : h('span', { class: 'badge' }, 'inactive')),
         h('td', {}, SCH_DAYS[r.weekday]), h('td', {}, r.driver || ''), h('td', { class: 'num' }, n(r.id)), h('td', {}, r.map_url ? '✓' : '')))))
@@ -743,17 +745,43 @@ function schEditRoute(base, r) {
   const f = { name: h('input', { value: x.name }), day: h('select', {}, [1, 2, 3, 4, 5, 6].map((dd) => h('option', { value: dd, selected: dd === x.weekday }, SCH_DAYS[dd]))),
     driver: h('input', { value: x.driver || '' }), map: h('input', { value: x.map_url || '' }), active: h('input', { type: 'checkbox', checked: x.active }) };
   const schools = r ? base.schools.filter((s) => s.route_id === r.id).sort((a, b) => (a.stop ?? 999) - (b.stop ?? 999)) : [];
-  const stops = schools.map((s) => ({ s, inp: h('input', { type: 'number', min: 1, value: s.stop ?? '', style: 'width:70px' }) }));
+  const routeSel = (cur) => h('select', {}, h('option', { value: '' }, '– no route –'),
+    base.routes.map((o) => h('option', { value: o.id, selected: o.id === cur }, o.id === (r && r.id) ? `${o.name} (this route)` : `→ ${o.name} (${SCH_DAYS[o.weekday]})`)));
+  const stops = [];
+  const tbody = h('tbody');
+  const addRow = (s, isNew) => {
+    const x = { s, isNew, inp: h('input', { type: 'number', min: 1, value: isNew ? '' : (s.stop ?? ''), style: 'width:64px' }), sel: routeSel(r ? r.id : null) };
+    const tr = h('tr', {}, h('td', {}, x.inp), h('td', {}, s.name, isNew ? h('span', { class: 'badge manual' }, 'moving here from ' + ((base.route.get(s.route_id) || {}).name || 'no route')) : null,
+      h('div', { class: 'small muted' }, s.address || '')), h('td', {}, x.sel));
+    x.sel.addEventListener('change', () => tr.classList.toggle('warnrow', x.sel.value !== String(r.id)));
+    stops.push(x); tbody.append(tr);
+  };
+  schools.forEach((s) => addRow(s, false));
+  const others = r ? base.schools.filter((s) => s.active && s.route_id !== r.id).sort((a, b) => a.name.localeCompare(b.name)) : [];
+  const addSel = h('select', {}, h('option', { value: '' }, '+ Move a school onto this route…'),
+    others.map((s) => h('option', { value: s.id }, `${s.name} (${(base.route.get(s.route_id) || {}).name || 'no route'})`)));
+  addSel.addEventListener('change', () => { const s = base.school.get(Number(addSel.value)); if (s) { addRow(s, true); addSel.querySelector(`option[value="${s.id}"]`).remove(); } addSel.value = ''; });
   const dlg = dialog(r ? r.name : 'New route', h('div', { style: 'display:grid;gap:10px' }, field('Name', f.name), h('div', { class: 'grid2' }, field('Delivery day', f.day), field('Driver(s)', f.driver)),
     field('Map link (whole route)', f.map), h('label', { class: 'muted' }, f.active, ' active'),
-    stops.length ? h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Stops'), h('table', {}, h('tbody', {}, stops.map((x) => h('tr', {}, h('td', {}, x.inp), h('td', {}, x.s.name, h('div', { class: 'small muted' }, x.s.address || ''))))))) : null),
+    r ? h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Stops'),
+      h('p', { class: 'muted small', style: 'margin:0 0 6px' }, 'Change a stop number to change the order. To move a school to another route, pick that route next to it; it goes to the end of that route\'s stops. Moving a school changes it for every week from now on.'),
+      h('div', { class: 'xscroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Stop'), h('th', {}, 'School'), h('th', {}, 'Route'))), tbody)), h('div', { style: 'margin-top:8px' }, addSel))
+      : h('p', { class: 'muted' }, 'Save the route first, then add its schools.')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!f.name.value.trim()) throw new Error('Name is required');
     const row = { name: f.name.value.trim(), weekday: Number(f.day.value), driver: f.driver.value.trim() || null, map_url: f.map.value.trim() || null, active: f.active.checked };
     if (r) await q(sb.from('school_routes').update(row).eq('id', r.id)); else await q(sb.from('school_routes').insert(row));
-    for (const x of stops) {
-      const v = x.inp.value === '' ? null : Number(x.inp.value);
-      if (v !== x.s.stop) await q(sb.from('schools').update({ stop: v }).eq('id', x.s.id));
+    const lastStop = new Map();
+    const nextStop = (rid) => { if (!lastStop.has(rid)) lastStop.set(rid, Math.max(0, ...base.schools.filter((s) => s.route_id === rid && s.stop != null).map((s) => s.stop))); lastStop.set(rid, lastStop.get(rid) + 1); return lastStop.get(rid); };
+    // Stops staying on (or moving onto) this route first, so new schools without a number go after them.
+    for (const x of stops.filter((y) => y.sel.value === String(r.id))) {
+      let v = x.inp.value === '' ? null : Number(x.inp.value);
+      if (v == null && x.isNew) v = nextStop(r.id);
+      if (x.isNew || v !== x.s.stop) await q(sb.from('schools').update({ route_id: r.id, stop: v }).eq('id', x.s.id));
+    }
+    for (const x of stops.filter((y) => y.sel.value !== String(r.id))) {
+      const to = x.sel.value ? Number(x.sel.value) : null;
+      await q(sb.from('schools').update({ route_id: to, stop: to ? nextStop(to) : null }).eq('id', x.s.id));
     }
     toast('Saved'); renderTabKeepScroll();
   } }]);
@@ -762,7 +790,7 @@ function schEditRoute(base, r) {
 
 async function schContractorsView(main, nav) {
   const base = await schBase();
-  main.replaceChildren(nav, h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => schEditContractor(null) }, '+ Contractor'),
+  schSet(main, nav, h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => schEditContractor(null) }, '+ Contractor'),
     h('span', { class: 'muted' }, 'Their details print as the letterhead on the delivery notes.')),
   h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Contractor'), h('th', { class: 'num' }, 'Schools'), h('th', {}, 'Sage customer'), h('th', { class: 'num' }, 'Delivery fee per school'), h('th', {}, 'Logo'))),
     h('tbody', {}, base.contractors.map((c) => h('tr', { class: 'click', onclick: () => schEditContractor(c) }, h('td', {}, c.name),
@@ -806,7 +834,7 @@ function schEditContractor(c) {
 async function schProductsView(main, nav) {
   const base = await schBase();
   const catLabel = (c) => (SCH_CATS.find((x) => x[0] === c) || [c, 'Other (swaps)'])[1];
-  main.replaceChildren(nav, h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => schEditProduct(null) }, '+ Product'),
+  schSet(main, nav, h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => schEditProduct(null) }, '+ Product'),
     h('span', { class: 'muted' }, 'Costs and selling prices are set each week under This week (steps 1 and 2).')),
   h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', {}, 'Product'), h('th', {}, 'Sage item'), h('th', {}, 'Unit'), h('th', { class: 'num' }, 'Bag'),
     h('th', {}, 'Rounding'))),
@@ -846,10 +874,10 @@ async function schImportView(main, nav) {
   const out = h('div');
   file.addEventListener('change', async () => {
     const f = file.files[0]; if (!f) return;
-    out.replaceChildren(loading('Reading the file…'));
-    try { schImportPreview(base, await schReadSchedule(await f.arrayBuffer()), out); } catch (err) { out.replaceChildren(h('p', { class: 'note' }, 'Could not read the file: ' + (err.message || err))); }
+    schSet(out, loading('Reading the file…'));
+    try { schImportPreview(base, await schReadSchedule(await f.arrayBuffer()), out); } catch (err) { schSet(out, h('p', { class: 'note' }, 'Could not read the file: ' + (err.message || err))); }
   });
-  main.replaceChildren(nav, h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Import a schedule'),
+  schSet(main, nav, h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Import a schedule'),
     h('div', { class: 'pad', style: 'font-size:14px;display:grid;gap:10px' },
       h('div', {}, 'Choose the department\'s schedule the contractor sent (e.g. "SUPPLIER SUMMARY FRESH GT 2026 Quarter 3 …xlsx"), one contractor per file. You see what changes before anything is saved.'),
       file)), out);
@@ -876,13 +904,13 @@ async function schImportPreview(base, sch, out) {
       const r = await q(sb.rpc('school_import', { p_contractor_id: Number(conSel.value), p_quarter: sch.quarter, p_rows: sch.rows, p_dry: true }));
       const list = (title, arr, fmt, cls) => (arr.length ? h('div', { class: 'wsec' }, h('div', { class: 'wtitle' + (cls ? ' ' + cls : '') }, `${title} (${arr.length})`),
         h('div', { class: 'small' }, arr.map(fmt).join(' · '))) : null);
-      report.replaceChildren(h('div', { class: 'pad', style: 'font-size:14px' },
+      schSet(report, h('div', { class: 'pad', style: 'font-size:14px' },
         list('New schools', r.new, (x) => `${x.name} (${x.learners})`),
         list('Learner numbers changed', r.changed, (x) => `${x.name} ${x.from} → ${x.to}`),
         list('Moving from another contractor', r.moved, (x) => `${x.name} (was ${x.from || 'none'})`, 'warntext'),
         list('Not on this schedule any more (they leave these weeks)', r.dropped, (x) => x.name, 'warntext'),
         !r.new.length && !r.changed.length && !r.moved.length && !r.dropped.length ? h('p', { class: 'muted' }, 'Same schools and learner numbers as before.') : null));
-    } catch (err) { report.replaceChildren(h('p', { class: 'note' }, err.message || String(err))); }
+    } catch (err) { schSet(report, h('p', { class: 'note' }, err.message || String(err))); }
   };
   conSel.addEventListener('change', check);
   const btn = h('button', { class: 'primary', onclick: async () => {
@@ -896,7 +924,7 @@ async function schImportPreview(base, sch, out) {
       state.schoolsSub = 'week'; state.schoolWeek = null; renderTab();
     } catch (err) { fail(err); btn.disabled = false; }
   } }, 'Import');
-  out.replaceChildren(h('div', { class: 'panel' }, h('div', { class: 'head' }, sch.contractor, h('span', { class: 'muted' }, ' · ' + sch.quarter)),
+  schSet(out, h('div', { class: 'panel' }, h('div', { class: 'head' }, sch.contractor, h('span', { class: 'muted' }, ' · ' + sch.quarter)),
     h('div', { class: 'pad', style: 'font-size:14px' }, field('Contractor', conSel)),
     h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Week'), h('th', {}, 'Dates'), h('th', { class: 'num' }, 'Schools'), h('th', { class: 'num' }, 'Learners'),
       h('th', { class: 'num' }, 'Fruit'), h('th', { class: 'num' }, 'Green kg'), h('th', { class: 'num' }, 'Yellow kg'), h('th', { class: 'num' }, 'Carrots kg'), h('th', { class: 'num' }, 'Onions kg'))),
