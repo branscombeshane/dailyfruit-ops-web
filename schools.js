@@ -340,7 +340,7 @@ function schStepInvoices(base, d, s3, head, info) {
 
 // Step 3: the packing function makes the quotes in Sage. It gets no figures from here: the database hands out a one-time
 // ticket (Schools access checked there) and the server reads the week's lines itself.
-const SCH_QUOTES_LIVE = false;   // the packing function's schoolsQuotePush goes live after 12:00 on 5 Dec 2026
+const SCH_QUOTES_LIVE = true;   // the packing function's schoolsQuotePush goes live after 12:00 on 5 Dec 2026
 async function schSendQuotes(w, c, again, btn) {
   if (!SCH_QUOTES_LIVE) { dialog('Sage quotes', h('p', {}, 'Sending quotes to Sage switches on today (5 Dec) after 12:00, when the server update goes out (no server updates while Dispatch is busy in the mornings).'), [{ label: 'OK' }]); return; }
   if (again && !confirm(`${conName(c)}'s quotes for this week are already in Sage. Make NEW quotes anyway? (Delete or ignore the old ones in Sage.)`)) return;
