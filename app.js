@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-05.5';
+const APP_VERSION = '2026-12-05.6';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -60,6 +60,8 @@ function niceDate(iso) {
 const daysLabel = (arr) => (arr || []).map((d) => WEEKDAYS[d - 1][1]).join(', ');
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 function isAdmin() { return !!(state.me && state.me.is_admin); }
+// Someone who only has Schools (e.g. the admin team printing the drivers' schedules): no branches, not an admin.
+function onlySchools() { return !isAdmin() && !(state.branches || []).length && canSchoolsPrint(); }
 
 function dialog(title, body, actions) {
   const dlg = h('dialog', {}, h('div', { class: 'dhead' }, title), h('div', { class: 'dbody' }, body),
@@ -143,7 +145,7 @@ async function start() {
     state.branches = await q(sb.from('branches').select('id,code,name').order('id'));
     const saved = Number(localStorage.getItem('dfo.branch'));
     state.branchId = (state.branches.find((b) => b.id === saved) || state.branches[0] || {}).id;
-    state.tab = 'home';   // the dashboard is always the landing page
+    state.tab = onlySchools() ? 'schools' : 'home';   // the dashboard is the landing page (Schools-only users: Schools)
     renderShell();
   } catch (err) { fail(err); showLogin('Could not load your access: ' + (err.message || err)); }
 }
@@ -153,7 +155,7 @@ function renderShell() {
     ? h('select', { onchange: (e) => { state.branchId = Number(e.target.value); localStorage.setItem('dfo.branch', state.branchId); renderTab(); } },
       state.branches.map((b) => h('option', { value: b.id, selected: b.id === state.branchId }, b.name)))
     : h('span', {}, (state.branches[0] || {}).name || '');
-  const nav = h('nav', {}, TABS.filter((t) => !t[2] || (t[2] === 'schools' ? canSchools() : isAdmin())).map(([key, label]) =>
+  const nav = h('nav', {}, TABS.filter((t) => (onlySchools() ? t[0] === 'schools' : !t[2] || (t[2] === 'schools' ? canSchoolsPrint() : isAdmin()))).map(([key, label]) =>
     h('button', { class: state.tab === key ? 'active' : '', 'data-tab': key, onclick: () => {
 goTab(key); } }, label)));
   const main = h('main', { id: 'main' });
@@ -1708,22 +1710,25 @@ async function viewVehicles(main) {
 // ------------------------------------------------------------------------------------------------
 async function viewStaff(main) {
   const rows = await q(sb.rpc('staff_directory'));
-  const schoolsOn = new Map((await q(sb.from('staff').select('user_id,schools'))).map((x) => [x.user_id, x.schools]));
+  const schLevel = new Map((await q(sb.from('staff').select('user_id,schools,schools_print'))).map((x) => [x.user_id, x.schools ? 'full' : x.schools_print ? 'print' : 'none']));
   const branchName = (id) => (state.branches.find((b) => b.id === id) || {}).code || id;
   const edit = (r) => {
     const name = h('input', { value: r.full_name || '' }), admin = h('input', { type: 'checkbox', checked: r.is_admin });
     const active = h('input', { type: 'checkbox', checked: r.full_name ? r.active : true });
-    const schools = h('input', { type: 'checkbox', checked: !!schoolsOn.get(r.user_id) });
+    const curLevel = schLevel.get(r.user_id) || 'none';
+    const schools = h('select', {}, [['none', 'No access'], ['print', 'Print only: driver schedules and PODs (no prices; a week once it is released)'], ['full', 'Full: prices, quotes, setup']]
+      .map(([v, l]) => h('option', { value: v, selected: v === curLevel }, l)));
     const boxes = state.branches.map((b) => h('input', { type: 'checkbox', value: b.id, checked: (r.branch_ids || []).includes(b.id) }));
     dialog(r.email, h('div', { style: 'display:grid;gap:10px' }, field('Name', name),
       h('div', { class: 'field' }, 'Branches', h('div', { class: 'days' }, boxes.map((c, i) => h('label', {}, c, state.branches[i].name)))),
       h('label', { class: 'muted' }, admin, ' admin (can manage users and delete records)'), h('label', { class: 'muted' }, active, ' active (can sign in to the app)'),
-      h('label', { class: 'muted' }, schools, ' Schools (the schools feeding scheme section; admins always have it)')),
+      field('Schools (the feeding scheme section; admins always have full access)', schools),
+      h('div', { class: 'small muted' }, 'Print-only users who have no branches see only the Schools tab.')),
     [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
       if (!name.value.trim()) throw new Error('Name is required');
       await q(sb.rpc('set_staff_access', { p_user_id: r.user_id, p_full_name: name.value.trim(), p_is_admin: admin.checked, p_active: active.checked,
         p_branch_ids: boxes.filter((c) => c.checked).map((c) => Number(c.value)) }));
-      if (schools.checked !== !!schoolsOn.get(r.user_id)) await q(sb.rpc('set_staff_schools', { p_user_id: r.user_id, p_on: schools.checked }));
+      if (schools.value !== curLevel) await q(sb.rpc('set_staff_schools_level', { p_user_id: r.user_id, p_level: schools.value }));
       toast('Saved'); renderTab();
     } }]);
   };
@@ -1731,7 +1736,7 @@ async function viewStaff(main) {
     h('p', { class: 'note' }, 'To add someone: in Supabase go to Authentication → Users → Invite user and enter their e-mail. They then appear below without access: click them to give them a name and branches.'),
     h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'E-mail'), h('th', {}, 'Branches'), h('th', {}, 'Last signed in'))),
       h('tbody', {}, rows.map((r) => h('tr', { class: 'click', onclick: () => edit(r) },
-        h('td', {}, r.full_name || h('i', { class: 'muted' }, 'no access yet'), r.is_admin ? h('span', { class: 'badge green' }, 'admin') : null, !r.is_admin && schoolsOn.get(r.user_id) ? h('span', { class: 'badge' }, 'schools') : null, r.full_name && !r.active ? h('span', { class: 'badge' }, 'inactive') : null),
+        h('td', {}, r.full_name || h('i', { class: 'muted' }, 'no access yet'), r.is_admin ? h('span', { class: 'badge green' }, 'admin') : null, !r.is_admin && schLevel.get(r.user_id) === 'full' ? h('span', { class: 'badge' }, 'schools') : null, !r.is_admin && schLevel.get(r.user_id) === 'print' ? h('span', { class: 'badge' }, 'schools: print') : null, r.full_name && !r.active ? h('span', { class: 'badge' }, 'inactive') : null),
         h('td', {}, r.email), h('td', {}, (r.branch_ids || []).map(branchName).join(', ')),
         h('td', { class: 'muted' }, r.last_sign_in_at ? new Date(r.last_sign_in_at).toLocaleString('en-ZA') : 'never')))))));
 }

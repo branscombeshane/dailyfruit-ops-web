@@ -11,6 +11,8 @@ const DEPT_NAME = 'GAUTENG DEPARTMENT OF EDUCATION';
 const DEPT_ADDRESS = '111 COMMISSIONER STREET, JOHANNESBURG';
 
 function canSchools() { return !!(state.me && state.me.active && (state.me.is_admin || state.me.schools)); }
+// Print only (the admin team): driver schedules and PODs of weeks Shane has released (prices confirmed, quotes in Sage).
+function canSchoolsPrint() { return canSchools() || !!(state.me && state.me.active && state.me.schools_print); }
 // replaceChildren() would print a null / false as text: drop them.
 const schSet = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
 const schNum = (n) => Number(n || 0).toLocaleString('en-ZA', { maximumFractionDigits: 2 });
@@ -25,7 +27,10 @@ const schCleanName = (s) => String(s == null ? '' : s).replace(/[​-‍﻿]/g, 
 function schWeekTitle(w) { return w ? `Week ${w.week_no || '?'} · ${niceDate(w.week_start)} – ${niceDate(addDays(w.week_start, 4))}` : ''; }
 
 async function viewSchools(main) {
-  if (!canSchools()) { schSet(main, h('div', { class: 'empty' }, 'You do not have access to Schools. An admin can switch it on under Users.')); return; }
+  if (!canSchools()) {
+    if (canSchoolsPrint()) return await schPrintOnlyView(main);
+    schSet(main, h('div', { class: 'empty' }, 'You do not have access to Schools. An admin can switch it on under Users.')); return;
+  }
   const sub = state.schoolsSub || 'week', setup = sub !== 'week';
   const go = (k) => { state.schoolsSub = k; if (k !== 'week') state.schoolsSetup = k; renderTab(); };
   const nav = h('div', {}, h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Schools'),
@@ -59,9 +64,10 @@ async function schWeekData(base, weekId) {
     q(sb.from('school_schedule').select('*').eq('week_id', weekId).range(0, 4999)),
     q(sb.from('school_delivery_lines').select('*').eq('week_id', weekId).range(0, 9999)),
     q(sb.from('school_invoice_lines').select('*').eq('week_id', weekId).order('ord')),
-    q(sb.from('school_week_products').select('*').eq('week_id', weekId)),
+    // print-only staff can't read school_week_products (it holds the money): the week's products without prices
+    canSchools() ? q(sb.from('school_week_products').select('*').eq('week_id', weekId)) : q(sb.rpc('school_week_items', { p_week_id: weekId })),
     q(sb.from('school_proof').select('*').eq('week_id', weekId)),
-    q(sb.from('school_invoices').select('*').eq('week_id', weekId)),
+    canSchools() ? q(sb.from('school_invoices').select('*').eq('week_id', weekId)) : [],
   ]);
   const week = base.weeks.find((w) => w.id === weekId);
   const bySchool = new Map();
@@ -100,18 +106,49 @@ function schByRoute(base, d) {
 const schWhen = (at, by) => (at ? `${niceDate(String(at).slice(0, 10))} ${new Date(at).toLocaleTimeString('en-ZA', { hour: '2-digit', minute: '2-digit' })}${by ? ' · ' + by : ''}` : '');
 async function schMark(weekId, step) { try { await q(sb.rpc('school_week_mark', { p_week_id: weekId, p_step: step })); } catch (e) { console.warn(e); } }
 
-async function schWeekView(main, nav) {
-  const base = await schBase();
-  if (!base.weeks.length) {
-    schSet(main, nav, h('div', { class: 'empty' }, 'No schedule yet. ', h('button', { class: 'primary', onclick: () => { state.schoolsSub = 'import'; state.schoolsSetup = 'import'; renderTab(); } }, 'Import a schedule')));
-    return;
-  }
+function schPickWeek(base) {
   if (!base.weeks.some((w) => w.id === state.schoolWeek)) {
     // The week being worked on: the next delivery week (invoiced the Thursday / Friday before it).
     const today = isoToday();
     const cur = base.weeks.find((w) => addDays(w.week_start, 4) >= today) || base.weeks[base.weeks.length - 1];
     state.schoolWeek = cur.id;
   }
+}
+
+// The admin team's page: pick the week, print. Nothing about costs, prices or invoices (the database refuses those anyway).
+async function schPrintOnlyView(main) {
+  const base = await schBase();
+  const title = h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Schools'), h('span', { class: 'muted' }, 'Driver delivery schedules and PODs'));
+  if (!base.weeks.length) { schSet(main, title, h('div', { class: 'empty' }, 'No schedule yet.')); return; }
+  schPickWeek(base);
+  const idx = base.weeks.findIndex((w) => w.id === state.schoolWeek), w = base.weeks[idx];
+  const go = (n) => { const x = base.weeks[idx + n]; if (x) { state.schoolWeek = x.id; renderTab(); } };
+  const bar = h('div', { class: 'toolbar' }, h('button', { onclick: () => go(-1), disabled: idx <= 0 }, '‹'),
+    h('select', { onchange: (e) => { state.schoolWeek = Number(e.target.value); renderTab(); } },
+      base.weeks.map((x) => h('option', { value: x.id, selected: x.id === w.id }, `Week ${x.week_no || '?'} · ${x.label || niceDate(x.week_start)}`))),
+    h('button', { onclick: () => go(1), disabled: idx >= base.weeks.length - 1 }, '›'),
+    h('span', { class: 'muted' }, `Delivery ${niceDate(w.week_start)} – ${niceDate(addDays(w.week_start, 4))}`));
+  const status = await q(sb.rpc('school_week_status', { p_week_id: w.id }));
+  if (!status || !status.released) {
+    schSet(main, title, bar, h('div', { class: 'panel' }, h('div', { class: 'empty' }, h('b', {}, 'Not ready to print yet. '),
+      status && status.prices ? 'The prices are confirmed; the quotes still have to go to Sage.' : 'The prices still have to be confirmed and the quotes sent to Sage.',
+      h('div', { class: 'small muted', style: 'margin-top:6px' }, 'This week opens here as soon as that is done.'))));
+    return;
+  }
+  const d = await schWeekData(base, w.id);
+  const s4 = { n: '✓', title: 'Print for the drivers', done: !!(w.drivers_printed_at && w.pods_printed_at),
+    text: [w.drivers_printed_at ? 'Schedules ' + schWhen(w.drivers_printed_at, w.drivers_printed_by) : 'Schedules not printed', w.pods_printed_at ? 'PODs ' + schWhen(w.pods_printed_at, w.pods_printed_by) : 'PODs not printed'].join(' · ') };
+  const head = (s) => h('div', { class: 'head' }, s.title, h('span', { class: 'muted hide-sm' }, ' · ' + s.text));
+  schSet(main, title, bar, schStepPrint(base, d, s4, head));
+}
+
+async function schWeekView(main, nav) {
+  const base = await schBase();
+  if (!base.weeks.length) {
+    schSet(main, nav, h('div', { class: 'empty' }, 'No schedule yet. ', h('button', { class: 'primary', onclick: () => { state.schoolsSub = 'import'; state.schoolsSetup = 'import'; renderTab(); } }, 'Import a schedule')));
+    return;
+  }
+  schPickWeek(base);
   const idx = base.weeks.findIndex((w) => w.id === state.schoolWeek);
   const prevWeek = base.weeks[idx - 1] || null;
   const [d, prevProds] = await Promise.all([schWeekData(base, state.schoolWeek),
@@ -135,7 +172,7 @@ async function schWeekView(main, nav) {
   const st = [
     { n: 1, title: 'Costs from Ricky', done: !!w.costs_at, text: w.costs_at ? 'Entered ' + schWhen(w.costs_at, w.costs_by) : 'To do: enter this week\'s costs', id: 'sch-step-prices' },
     { n: 2, title: 'Selling prices', done: !!w.prices_at, text: w.prices_at ? 'Set ' + schWhen(w.prices_at, w.prices_by) : 'To do: check the margins, set the prices', id: 'sch-step-prices' },
-    { n: 3, title: 'Invoice the contractors', done: inv.need > 0 && inv.done >= inv.need, text: inv.need ? `${inv.done} of ${inv.need} invoices made in Sage` : 'Nothing to invoice', id: 'sch-step-inv' },
+    { n: 3, title: 'Quotes to Sage', done: inv.need > 0 && inv.done >= inv.need, text: inv.need ? `${inv.done} of ${inv.need} in Sage` : 'Nothing to invoice', id: 'sch-step-inv' },
     { n: 4, title: 'Print for the drivers', done: !!(w.drivers_printed_at && w.pods_printed_at),
       text: [w.drivers_printed_at ? 'Schedules ' + schWhen(w.drivers_printed_at, w.drivers_printed_by) : 'Schedules not printed', w.pods_printed_at ? 'PODs ' + schWhen(w.pods_printed_at, w.pods_printed_by) : 'PODs not printed'].join(' · '), id: 'sch-step-print' },
   ];
@@ -146,7 +183,7 @@ async function schWeekView(main, nav) {
   schSet(main, nav, bar, strip,
     schStepPrices(base, d, cats, wp, prevProds, prevWeek, st[0], st[1], head),
     schStepInvoices(base, d, st[2], head, inv),
-    schStepPrint(base, d, st[3], head),
+    schStepPrint(base, d, st[3], head, !!w.prices_at && inv.done >= inv.need),
     ...schWeekSchools(base, d, inWeek, cats, wp));
 }
 
@@ -235,7 +272,7 @@ function schInvoiceNeeds(base, d) {
   for (const c of cons) for (const kind of ['goods', 'delivery']) {
     if (kind === 'goods' && !d.invLines.some((l) => l.contractor_id === c.id && Number(l.quantity) > 0)) continue;
     if (kind === 'delivery' && !delSchools.get(c.id)) continue;
-    need++; if (d.invoices.some((x) => x.contractor_id === c.id && x.kind === kind && x.sage_number)) done++;
+    need++; if (d.invoices.some((x) => x.contractor_id === c.id && x.kind === kind && (x.sage_quote_number || x.sage_number))) done++;
   }
   return { cons, delSchools, need, done };
 }
@@ -247,24 +284,36 @@ function schStepInvoices(base, d, s3, head, info) {
   const inputs = [];
   const mk = (c, kind, total) => {
     const x = inv(c.id, kind);
-    const num = h('input', { value: x.sage_number || '', placeholder: 'Sage invoice no.', style: 'width:140px' });
+    const num = h('input', { value: x.sage_number || '', placeholder: 'Invoice no. (optional)', style: 'width:150px' });
     const date = h('input', { type: 'date', value: x.invoice_date || addDays(w.week_start, -4) });
-    inputs.push({ c, kind, total, num, date, had: !!x.id });
-    return h('div', { class: 'schinvno' }, num, date, x.sage_number ? h('span', { class: 'badge green' }, '✓ made') : h('span', { class: 'badge' }, 'to make'));
+    inputs.push({ c, kind, total, num, date, had: !!x.sage_number });
+    const differs = x.sage_quote_number && x.quote_total != null && total != null && Math.abs(Number(x.quote_total) - total) > 0.005;
+    return h('div', {},
+      h('div', { class: 'schinvno' }, x.sage_quote_number
+        ? [h('span', { class: 'badge green' }, '✓ Quote ' + x.sage_quote_number), h('span', { class: 'small muted' }, `${money(x.quote_total)} · ${schWhen(x.quoted_at, x.quoted_by)}`)]
+        : x.sage_number ? h('span', { class: 'badge green' }, '✓ Invoice ' + x.sage_number) : h('span', { class: 'badge' }, 'not in Sage yet')),
+      differs ? h('div', { class: 'small warntext' }, `The quote was ${money(x.quote_total)}; it is now ${money(total)} - send it again, or fix it in Sage.`) : null,
+      h('div', { class: 'schinvno' }, num, date));
   };
   const cards = cons.map((c) => {
     const lines = d.invLines.filter((l) => l.contractor_id === c.id);
     const goods = lines.reduce((s, l) => s + Number(l.amount), 0), cost = lines.reduce((s, l) => s + Number(l.cost_amount || 0), 0);
     const nSch = delSchools.get(c.id) || 0, fee = c.delivery_fee != null ? Number(c.delivery_fee) : null;
-    return h('div', { class: 'schinv' }, h('div', { class: 'wtitle' }, c.name, h('span', { class: 'muted' }, ' · Sage customer: ', c.sage_customer || h('span', { class: 'warntext' }, 'not set (Setup › Contractors)'))),
+    const needKinds = [lines.length ? 'goods' : null, nSch ? 'delivery' : null].filter(Boolean);
+    const quoted = needKinds.filter((k) => inv(c.id, k).sage_quote_number || inv(c.id, k).sage_number);
+    const all = needKinds.length && quoted.length === needKinds.length;
+    const send = h('button', { class: all ? '' : 'primary', disabled: !w.prices_at || !c.sage_customer || !needKinds.length,
+      title: !w.prices_at ? 'Confirm the selling prices first (step 2)' : '',
+      onclick: (e) => schSendQuotes(w, c, all, e.target) }, all ? '↻ Send again as new quotes' : quoted.length ? '📤 Send the rest to Sage' : '📤 Send to Sage as quotes');
+    return h('div', { class: 'schinv' }, h('div', { class: 'wtitle', style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' }, h('span', {}, c.name, h('span', { class: 'muted' }, ' · Sage customer: ', c.sage_customer || h('span', { class: 'warntext' }, 'not set (Setup › Contractors)'))), h('span', { class: 'spacer' }), send),
       h('div', { class: 'schinvgrid' },
-        h('div', {}, h('div', { class: 'schinvhead' }, h('b', {}, 'Goods invoice'), h('b', {}, money(goods))),
+        h('div', {}, h('div', { class: 'schinvhead' }, h('b', {}, 'Goods'), h('b', {}, money(goods))),
           h('div', { class: 'xscroll' }, h('table', { class: 'compact' }, h('thead', {}, h('tr', {}, h('th', {}, 'Description'), h('th', { class: 'num' }, 'Quantity'), h('th', { class: 'num' }, 'Excl. price'), h('th', { class: 'num' }, 'Excl. total'))),
             h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, l.invoice_desc || l.product), h('td', { class: 'num' }, schNum(l.quantity)),
               h('td', { class: 'num' }, l.price != null ? money(l.price) : h('span', { class: 'warntext' }, 'no price')), h('td', { class: 'num' }, money(l.amount))))))),
           h('div', { class: 'small muted' }, 'VAT 0%', cost ? ` · profit ${money(goods - cost)} (${goods ? Math.round((goods - cost) / goods * 100) : 0}%)` : ''),
           lines.length ? mk(c, 'goods', goods) : null),
-        h('div', {}, h('div', { class: 'schinvhead' }, h('b', {}, 'Delivery invoice'), h('b', {}, fee == null ? '–' : money(nSch * fee))),
+        h('div', {}, h('div', { class: 'schinvhead' }, h('b', {}, 'Delivery'), h('b', {}, fee == null ? '–' : money(nSch * fee))),
           h('div', {}, fee == null ? h('span', { class: 'warntext' }, `${schPlural(nSch, 'school')} – set ${conName(c)}'s delivery fee under Setup › Contractors`)
             : `${schPlural(nSch, 'school')} × ${money(fee)} per school`),
           nSch ? mk(c, 'delivery', fee == null ? null : nSch * fee) : null)));
@@ -274,30 +323,60 @@ function schStepInvoices(base, d, s3, head, info) {
     try {
       const up = inputs.filter((x) => x.num.value.trim()).map((x) => ({ week_id: w.id, contractor_id: x.c.id, kind: x.kind, sage_number: x.num.value.trim(), invoice_date: x.date.value || null, total: x.total }));
       if (up.length) await q(sb.from('school_invoices').upsert(up, { onConflict: 'week_id,contractor_id,kind' }));
-      for (const x of inputs.filter((y) => !y.num.value.trim() && y.had)) await q(sb.from('school_invoices').delete().eq('week_id', w.id).eq('contractor_id', x.c.id).eq('kind', x.kind));
+      for (const x of inputs.filter((y) => !y.num.value.trim() && y.had)) await q(sb.from('school_invoices').update({ sage_number: null, invoice_date: null }).eq('week_id', w.id).eq('contractor_id', x.c.id).eq('kind', x.kind));
       toast('Invoice numbers saved'); renderTabKeepScroll();
     } catch (err) { fail(err); } finally { btn.disabled = false; }
   };
   return h('div', { class: 'panel', id: 'sch-step-inv' }, head(s3, h('button', { onclick: () => schPrintInvoices(base, d) }, '🖨 Invoice details')),
-    !w.prices_at ? h('div', { class: 'pad warntext' }, 'The selling prices for this week are not confirmed yet (step 2): the totals below use the prices as they stand.') : null,
-    cons.length ? h('div', { class: 'pad' }, h('p', { class: 'muted', style: 'margin-top:0' }, `Make these in Sage (Pyroca) on ${niceDate(addDays(w.week_start, -4))} or ${niceDate(addDays(w.week_start, -3))}, then type in the Sage invoice numbers.`), cards,
-      h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, h('button', { class: s3.done ? '' : 'primary', onclick: (e) => save(e.target) }, '3 · Save invoice numbers')))
+    !w.prices_at ? h('div', { class: 'pad warntext' }, 'Confirm this week\'s selling prices first (step 2, "Save selling prices"): only then can the quotes go to Sage.') : null,
+    cons.length ? h('div', { class: 'pad' }, h('p', { class: 'muted', style: 'margin-top:0' },
+      `On ${niceDate(addDays(w.week_start, -4))} or ${niceDate(addDays(w.week_start, -3))}: send each contractor's goods and delivery to Sage (Pyroca) as quotes, check or adjust them in Sage, then turn them into invoices there. Once every quote is in Sage the admin team can print (step 4). Invoice numbers are optional, for your records.`), cards,
+      h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, h('button', { onclick: (e) => save(e.target) }, 'Save invoice numbers')))
       : h('div', { class: 'empty' }, 'Nothing on the schedule this week.'));
 }
 
+// Step 3: the packing function makes the quotes in Sage. It gets no figures from here: the database hands out a one-time
+// ticket (Schools access checked there) and the server reads the week's lines itself.
+const SCH_QUOTES_LIVE = false;   // the packing function's schoolsQuotePush goes live after 12:00 on 5 Dec 2026
+async function schSendQuotes(w, c, again, btn) {
+  if (!SCH_QUOTES_LIVE) { dialog('Sage quotes', h('p', {}, 'Sending quotes to Sage switches on today (5 Dec) after 12:00, when the server update goes out (no server updates while Dispatch is busy in the mornings).'), [{ label: 'OK' }]); return; }
+  if (again && !confirm(`${conName(c)}'s quotes for this week are already in Sage. Make NEW quotes anyway? (Delete or ignore the old ones in Sage.)`)) return;
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = 'Sending to Sage…';
+  try {
+    const ticket = await q(sb.rpc('school_quote_ticket', { p_week_id: w.id, p_contractor_id: c.id, p_again: !!again }));
+    const res = await fetch(window.DFO_CONFIG.url + '/functions/v1/packing', { method: 'POST', body: JSON.stringify({ action: 'schoolsQuotePush', ticket }) });
+    const r = await res.json().catch(() => ({ ok: false, error: 'The server did not answer properly (HTTP ' + res.status + ').' }));
+    const kindTxt = (k) => (k === 'goods' ? 'Goods' : 'Delivery');
+    if (!r.ok) {
+      dialog('Sage quotes: ' + conName(c), h('p', { class: 'warntext' }, r.error || 'Failed'), [{ label: 'Close' }]);
+    } else {
+      const d = r.data || {};
+      dialog('Sage quotes: ' + conName(c), h('div', {},
+        (d.made || []).map((m) => h('p', {}, h('b', {}, `${kindTxt(m.kind)}: quote ${m.number}`), ` · ${money(m.total)}`, m.check ? h('div', { class: 'warntext' }, m.check) : null)),
+        (d.skipped || []).map((x) => h('p', { class: 'muted' }, `${kindTxt(x.kind)}: not sent again, ${x.reason}.`)),
+        (d.made || []).length ? h('p', { class: 'muted' }, `In Sage (Pyroca) under Customers › Quotes, customer ${d.customer}. Check them, adjust if needed, then turn them into invoices.`) : null),
+      [{ label: 'OK', class: 'primary' }]);
+    }
+  } catch (err) { fail(err); } finally { btn.disabled = false; btn.textContent = label; renderTabKeepScroll(); }
+}
+
 // Step 4: what the admin team prints, per route.
-function schStepPrint(base, d, s4, head) {
+function schStepPrint(base, d, s4, head, released) {
   const groups = schByRoute(base, d);
   const w = d.week;
   const prnt = (kind, gs, list) => { if (kind === 'drivers') schPrintDrivers(base, d, gs); else schPrintNotes(base, d, list); schMark(w.id, kind === 'drivers' ? 'drivers' : 'pods').then(() => setTimeout(renderTabKeepScroll, 1500)); };
   const changedBy = (g) => new Set(d.lines.filter((l) => l.changed && g.list.some((v) => v.school && v.school.id === l.school_id)).map((l) => l.school_id)).size;
   const routed = groups.filter((g) => g.route);
   return h('div', { class: 'panel', id: 'sch-step-print' }, head(s4),
+    released == null ? null : h('div', { class: 'pad small ' + (released ? 'muted' : 'warntext'), style: 'padding-bottom:0' }, released
+      ? '✓ Released: the admin team (print-only users) can print this week.'
+      : 'Not released yet: the admin team can print this week once the selling prices are confirmed (step 2) and every quote is in Sage (step 3).'),
     h('div', { class: 'pad', style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
       h('button', { class: 'primary', onclick: () => prnt('drivers', routed) }, '🚚 All driver delivery schedules'),
       h('button', { class: 'primary', onclick: () => prnt('pods', null, routed.flatMap((g) => g.list)) }, '📄 All PODs for signature'),
       h('button', { onclick: () => schPrintPacking(base, d) }, '📦 Packing list'),
-      h('span', { class: 'muted small' }, 'Swaps and shortages print on both: put them in first (tap a school under "Schools this week").')),
+      canSchools() ? h('span', { class: 'muted small' }, 'Swaps and shortages print on both: put them in first (tap a school under "Schools this week").') : null),
     h('div', { class: 'xscroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Day'), h('th', {}, 'Route'), h('th', { class: 'hide-sm' }, 'Driver'), h('th', { class: 'num' }, 'Schools'), h('th', { class: 'num' }, 'Swaps'), h('th', {}, 'Print'))),
       h('tbody', {}, groups.map((g) => {
         const date = g.route ? schDeliveryDate(w.week_start, g.route) : null, ch = changedBy(g);
