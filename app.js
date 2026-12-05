@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-05.11';
+const APP_VERSION = '2026-12-05.12';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -179,9 +179,23 @@ function renderTab() {
   if (!main) return;
   const view = { home: viewHome, schedule: viewSchedule, orders: viewCustomers, customers: viewCustomers, products: viewProducts,
     vehicles: viewVehicles, staff: viewStaff, stock: viewStock, schools: viewSchools }[state.tab] || viewHome;
-  main.replaceChildren(loading());
-  Promise.resolve(view(main)).catch((err) => { fail(err); main.replaceChildren(h('div', { class: 'empty' }, 'Could not load: ' + (err.message || err))); });
+  // Refreshing the tab that is already on screen (after a save, another day/week, ...): keep the page as it is until the new
+  // one is ready, with a small "Updating…" note, so it doesn't blank out and jump to the top (Shane, 5 Dec 2026). Only a
+  // different tab starts from "Loading…".
+  const soft = main.dataset.tab === state.tab && main.childElementCount > 0 && !main.querySelector(':scope > .loading');
+  const seq = ++renderSeq;
+  const openDetails = soft ? [...main.querySelectorAll('details[open] > summary')].map((x) => x.textContent) : [];
+  main.dataset.tab = state.tab;
+  if (soft) { main.classList.add('busy'); clearTimeout(busyTimer); busyTimer = setTimeout(() => { if (seq === renderSeq) document.getElementById('busy').hidden = false; }, 250); }
+  else main.replaceChildren(loading());
+  return Promise.resolve(view(main)).catch((err) => { fail(err); main.replaceChildren(h('div', { class: 'empty' }, 'Could not load: ' + (err.message || err))); })
+    .finally(() => {
+      if (seq !== renderSeq) return;
+      clearTimeout(busyTimer); main.classList.remove('busy'); document.getElementById('busy').hidden = true;
+      if (openDetails.length) for (const x of main.querySelectorAll('details > summary')) if (openDetails.includes(x.textContent)) x.parentElement.open = true;
+    });
 }
+let renderSeq = 0, busyTimer = 0;
 
 // ------------------------------------------------------------------------------------------------
 // Schedule (one day)
@@ -442,7 +456,7 @@ async function viewStock(main) {
 }
 
 const weekdayName = (iso) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-ZA', { weekday: 'long', timeZone: 'UTC' });
-function renderTabKeepScroll() { const y = window.scrollY; Promise.resolve(renderTab()).then(() => setTimeout(() => window.scrollTo(0, y), 0)); }
+function renderTabKeepScroll() { const y = window.scrollY; return Promise.resolve(renderTab()).then(() => { if (Math.abs(window.scrollY - y) > 2) window.scrollTo(0, y); }); }
 
 // Week grid: trucks down, Monday to Sunday across, stops · trays in each square.
 async function viewScheduleWeek(main, toolbar) {
@@ -637,7 +651,7 @@ async function viewHome(main) {
     const dlg = dialog(title, list.length ? h('div', { class: 'dlist' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, dateKey === 'end_date' ? 'Last day' : 'From'),
       h('th', {}, 'Customer'), h('th', {}, 'Product'), h('th', { class: 'num' }, 'Qty'), h('th', { class: 'hide-sm' }, 'How often'))),
     h('tbody', {}, [...list].sort((x, y) => String(x[dateKey]).localeCompare(String(y[dateKey]))).map((r) => h('tr', { class: 'click',
-      onclick: () => { dlg.close(); editLine(r, async () => renderTab()); } },
+      onclick: () => { dlg.close(); editLine(r, async () => renderTabKeepScroll()); } },
     h('td', {}, niceDate(r[dateKey])), h('td', {}, r.company_name, h('div', { class: 'muted' }, r.location_name)), h('td', {}, r.product_name),
     h('td', { class: 'num' }, r.quantity), h('td', { class: 'hide-sm' }, FREQ_LABEL[r.frequency], r.frequency !== 'once' ? h('div', { class: 'muted' }, daysLabel(r.weekdays)) : null))))))
       : h('div', { class: 'empty' }, 'None.'), [{ label: 'Close' }]);
@@ -1020,13 +1034,14 @@ function showCompany(k, box, o) {
       try { const n = await q(sb.rpc('reopen_days', { p_id: x.id })); toast(`${n} deliver${n === 1 ? 'y' : 'ies'} back to the usual order`); await redo(win, kind, id)(); } catch (err) { fail(err); }
     } }, 'Undo'))))) : null;
   const info = (rows) => h('div', { class: 'winfo' }, rows.filter(Boolean).map(([lab, val]) => h('div', {}, h('span', { class: 'muted' }, lab + ': '), val)));
+  const put = (el, ...kids) => el.append(...kids.flat().filter((x) => x != null && x !== false));
 
   // Windows behind the tiles.
   const openCompany = () => {
     let win;
     const body = h('div', { class: 'wbody' });
     win = dialog(`Company · ${c.name}`, body, [{ label: 'Close' }]); win.classList.add('wide');
-    body.append(info([
+    put(body, info([
       ['Orders', k.trays ? `${Math.round(k.trays * 10) / 10} trays a week, ${money(k.value)} a week` : 'nothing running'],
       ['Invoicing', `${c.invoicing === 'manual' ? 'by hand' : 'monthly'} · ${totalInv} invoice${totalInv === 1 ? '' : 's'} a month`],
       ['VAT number', c.vat_number || '—'],
@@ -1052,7 +1067,7 @@ function showCompany(k, box, o) {
     win = dialog(`Client · ${a.name}`, body, [{ label: 'Close' }]); win.classList.add('wide');
     const mine = live.filter((l) => l.account_id === a.id);
     const who = person(a.contact_id);
-    body.append(info([
+    put(body, info([
       ['Company', c.name], who ? ['Person', who] : null,
       ['Invoices and statements to', a.invoice_email || h('span', { class: 'warntext' }, 'no e-mail yet')],
       a.reference ? ['Reference on the invoice', a.reference] : null,
@@ -1074,7 +1089,7 @@ function showCompany(k, box, o) {
     const after = redo(win, 'loc', l.id);
     const ls = linesAt(l.id), running = ls.filter((r) => r.is_current), ended = ls.filter((r) => !r.is_current);
     const acc = accs.find((a) => a.id === l.account_id);
-    body.append(info([
+    put(body, info([
       ['Delivers to', addrOf(l) || '—'], ['Client (invoiced)', acc ? acc.name : h('span', { class: 'warntext' }, 'none yet: Edit location')],
       l.delivery_contact_id ? ['Person on site', person(l.delivery_contact_id)] : null, l.delivery_notes ? ['Delivery notes', l.delivery_notes] : null,
       l.active ? null : ['Status', 'inactive']]),
@@ -1407,9 +1422,15 @@ function editAccount(company, a, contacts, after) {
     if (!name.value.trim()) throw new Error('Give the client a name');
     const row = { name: name.value.trim(), contact_id: contactId, invoice_email: email.value.trim() || null, reference: ref.value.trim() || null,
       invoice_per_location: split.value === 'per', active: active.checked };
-    if (a.id) await q(sb.from('accounts').update(row).eq('id', a.id));
-    else await q(sb.from('accounts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
-    toast('Saved'); await after();
+    try {
+      if (a.id) await q(sb.from('accounts').update(row).eq('id', a.id));
+      else await q(sb.from('accounts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
+    } catch (err) {
+      // Don't leave a new person behind without the client they were made for.
+      if (who.value === 'new' && contactId) { await sb.from('contacts').delete().eq('id', contactId); }
+      throw new Error('The client was not saved: ' + (err.message || err));
+    }
+    toast('Client saved'); await after();
   } }]);
 }
 
@@ -1693,7 +1714,7 @@ async function viewVehicles(main) {
       const row = { number: Number(num.value), name: name.value.trim(), description: desc.value.trim() || null, active: active.checked };
       if (!row.number || !row.name) throw new Error('Number and name are required');
       if (v.id) await q(sb.from('vehicles').update(row).eq('id', v.id)); else await q(sb.from('vehicles').insert({ ...row, branch_id: state.branchId }));
-      toast('Saved'); renderTab();
+      toast('Saved'); renderTabKeepScroll();
     } }]);
   };
   main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Vehicles'), h('span', { class: 'spacer' }),
@@ -1728,7 +1749,7 @@ async function viewStaff(main) {
       await q(sb.rpc('set_staff_access', { p_user_id: r.user_id, p_full_name: name.value.trim(), p_is_admin: admin.checked, p_active: active.checked,
         p_branch_ids: boxes.filter((c) => c.checked).map((c) => Number(c.value)) }));
       if (schools.value !== curLevel) await q(sb.rpc('set_staff_schools_level', { p_user_id: r.user_id, p_level: schools.value }));
-      toast('Saved'); renderTab();
+      toast('Saved'); renderTabKeepScroll();
     } }]);
   };
   // Add a user (or send a new sign-in link): the database hands out a one-time ticket (admins only), the staff function

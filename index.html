@@ -84,6 +84,9 @@
   dialog .dfoot { padding: 12px 18px; border-top: 1px solid var(--line); display: flex; gap: 8px; justify-content: flex-end; }
   #toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 6px; display: none; z-index: 50; max-width: 90vw; }
   #toast.bad { background: var(--bad); }
+  #main.busy { pointer-events: none; }
+  #busy { position: fixed; top: 12px; left: 50%; transform: translateX(-50%); z-index: 60; background: #fff; border: 1px solid var(--line); border-radius: 999px; padding: 6px 14px; box-shadow: 0 2px 8px rgba(0,0,0,.12); font-size: 14px; }
+  #busy.loading::before { margin-right: 8px; }
   .loading { padding: 28px; text-align: center; color: var(--muted); }
   .loading::before { content: ""; display: inline-block; width: 14px; height: 14px; margin-right: 8px; vertical-align: -2px; border: 2px solid var(--line); border-top-color: var(--brand); border-radius: 50%; animation: spin .8s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -509,6 +512,7 @@
 <body>
 <div id="app"><div class="loading">Loading…</div></div>
 <div id="toast"></div>
+<div id="busy" class="loading" hidden>Updating…</div>
 <script src="vendor/supabase-js-2.119.2.js"></script>
 <script src="config.js"></script>
 <script src="app.js"></script>
