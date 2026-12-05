@@ -173,7 +173,7 @@ function schStepPrices(base, d, cats, wp, prevProds, prevWeek, s1, s2, head) {
       week.replaceChildren(...[qty && pr != null ? h('div', {}, money(r.sales)) : '–', qty && pr != null && cv != null ? h('div', { class: 'small muted' }, 'profit ' + money(r.sales - r.costAmt)) : null].filter(Boolean));
     };
     for (const el of [cost, price]) el.addEventListener('input', () => { r.calc(); sum(); });
-    sel.addEventListener('change', () => { const p = prod(); if (p.id) { if (cost.value === '') cost.value = p.cost != null ? Number(p.cost) : ''; if (price.value === '') price.value = p.price ?? ''; } r.calc(); sum(); });
+    sel.addEventListener('change', () => { const same = pv && Number(sel.value) === pv.product_id; cost.value = same && pv.cost != null ? Number(pv.cost) : ''; price.value = same && pv.price != null ? Number(pv.price) : ''; r.calc(); sum(); });
     const pvTxt = pv ? `${pv.cost != null ? money(pv.cost) : '–'} → ${pv.price != null ? money(pv.price) : '–'}` + (pv.product_id !== (cur && cur.product_id) && base.product.get(pv.product_id) ? ` (${base.product.get(pv.product_id).name})` : '') : '–';
     r.row = h('tr', {}, h('td', {}, h('b', {}, label)), h('td', {}, sel), h('td', { class: 'num' }, qty ? `${schNum(qty)} ${unitTxt() === 'each' ? '' : 'kg'}` : '–'),
       h('td', { class: 'num muted hide-sm' }, pvTxt), h('td', {}, 'R ', cost, unit), h('td', {}, 'R ', price), margin, week);
@@ -807,13 +807,13 @@ async function schProductsView(main, nav) {
   const base = await schBase();
   const catLabel = (c) => (SCH_CATS.find((x) => x[0] === c) || [c, 'Other (swaps)'])[1];
   main.replaceChildren(nav, h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => schEditProduct(null) }, '+ Product'),
-    h('span', { class: 'muted' }, 'Prices here are the starting prices of a new week; each week keeps its own.')),
+    h('span', { class: 'muted' }, 'Costs and selling prices are set each week under This week (steps 1 and 2).')),
   h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', {}, 'Product'), h('th', {}, 'Sage item'), h('th', {}, 'Unit'), h('th', { class: 'num' }, 'Bag'),
-    h('th', {}, 'Rounding'), h('th', { class: 'num' }, 'Price'), h('th', { class: 'num' }, 'Cost'))),
+    h('th', {}, 'Rounding'))),
   h('tbody', {}, base.products.map((p) => h('tr', { class: 'click', onclick: () => schEditProduct(p) }, h('td', {}, catLabel(p.category)),
     h('td', {}, p.name, p.is_default ? h('span', { class: 'badge green' }, 'default') : null, p.active ? null : h('span', { class: 'badge' }, 'inactive')),
     h('td', {}, p.invoice_desc || ''), h('td', {}, p.unit), h('td', { class: 'num' }, p.bag_size ? schNum(p.bag_size) + (p.unit === 'each' ? '' : ' kg') : '–'),
-    h('td', {}, p.rounding === 'up' ? 'up' : 'nearest'), h('td', { class: 'num' }, p.price != null ? money(p.price) : '–'), h('td', { class: 'num' }, p.cost != null ? 'R ' + Number(p.cost).toFixed(2) : '–')))))));
+    h('td', {}, p.rounding === 'up' ? 'up' : 'nearest')))))));
 }
 
 function schEditProduct(p) {
@@ -822,17 +822,15 @@ function schEditProduct(p) {
     name: h('input', { value: x.name || '' }), invoice_desc: h('input', { value: x.invoice_desc || '', placeholder: 'e.g. Cabbage FS - KG' }),
     unit: h('select', {}, ['kg', 'each'].map((u) => h('option', { selected: u === x.unit }, u))), bag: h('input', { type: 'number', step: '0.01', min: 0, value: x.bag_size ?? '' }),
     rounding: h('select', {}, [['nearest', 'to the nearest whole'], ['up', 'up (e.g. onions)']].map(([v, l]) => h('option', { value: v, selected: v === x.rounding }, l))),
-    price: h('input', { type: 'number', step: '0.01', min: 0, value: x.price ?? '' }), cost: h('input', { type: 'number', step: '0.0001', min: 0, value: x.cost != null ? Number(x.cost) : '' }),
     def: h('input', { type: 'checkbox', checked: !!x.is_default }), active: h('input', { type: 'checkbox', checked: x.active }) };
   dialog(p ? p.name : 'New product', h('div', { style: 'display:grid;gap:10px' }, h('div', { class: 'grid2' }, field('Item on the schedule', f.category), field('Name', f.name)),
     field('Sage item (invoice description)', f.invoice_desc), h('div', { class: 'grid2' }, field('Unit', f.unit), field('Bag / pack size (blank = not bagged)', f.bag)),
-    field('Rounding per school', f.rounding), h('div', { class: 'grid2' }, field('Selling price per unit (R, excl. VAT)', f.price), field('Cost price per unit (R)', f.cost)),
+    field('Rounding per school', f.rounding),
     h('label', { class: 'muted' }, f.def, ' default for a new week'), h('label', { class: 'muted' }, f.active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!f.name.value.trim()) throw new Error('Name is required');
     const row = { category: f.category.value, name: f.name.value.trim(), invoice_desc: f.invoice_desc.value.trim() || null, unit: f.unit.value,
-      bag_size: f.bag.value === '' ? null : Number(f.bag.value), rounding: f.rounding.value, price: f.price.value === '' ? null : Number(f.price.value),
-      cost: f.cost.value === '' ? null : Number(f.cost.value), is_default: f.def.checked, active: f.active.checked };
+      bag_size: f.bag.value === '' ? null : Number(f.bag.value), rounding: f.rounding.value, is_default: f.def.checked, active: f.active.checked };
     if (row.is_default) await q(sb.from('school_products').update({ is_default: false }).eq('category', row.category).neq('id', x.id || 0));
     if (p) await q(sb.from('school_products').update(row).eq('id', p.id)); else await q(sb.from('school_products').insert(row));
     toast('Saved'); renderTabKeepScroll();
