@@ -195,10 +195,13 @@ function schStepPrices(base, d, cats, wp, prevProds, prevWeek, s1, s2, head) {
   const rows = show.map(([c, label]) => {
     const cur = wp.get(c), pv = prev.get(c);
     const opts = base.products.filter((p) => p.category === c && (p.active || (cur && cur.product_id === p.id)));
-    const sel = h('select', {}, h('option', { value: '' }, '– choose –'), opts.map((p) => h('option', { value: p.id, selected: cur && cur.product_id === p.id }, p.name)));
+    const qty = d.invLines.filter((l) => l.category === c).reduce((s, l) => s + Number(l.quantity), 0);
+    // The placeholder is only a prompt: it can't be picked (Shane, 5 Dec 2026).
+    const hasCur = !!(cur && cur.product_id);
+    const sel = h('select', {}, h('option', { value: '', disabled: true, hidden: true, selected: !hasCur }, qty ? '– choose –' : '– not needed this week –'),
+      opts.map((p) => h('option', { value: p.id, selected: hasCur && cur.product_id === p.id }, p.name)));
     const cost = h('input', { type: 'number', step: '0.01', min: 0, class: 'schmoney' });
     const price = h('input', { type: 'number', step: '0.01', min: 0, class: 'schmoney', value: cur && cur.price != null ? Number(cur.price) : '' });
-    const qty = d.invLines.filter((l) => l.category === c).reduce((s, l) => s + Number(l.quantity), 0);
     const prod = () => base.product.get(Number(sel.value)) || {};
     const unitTxt = () => (prod().unit === 'each' ? 'each' : 'kg');
     const bagKg = () => (prod().unit === 'kg' && Number(prod().bag_size) > 0 ? Number(prod().bag_size) : null);
