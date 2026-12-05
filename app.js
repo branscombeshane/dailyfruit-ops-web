@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-05.10';
+const APP_VERSION = '2026-12-05.11';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1204,7 +1204,6 @@ function closeDaysDialog(scope, after, startDay) {
     r.row = h('div', { class: 'dayrow' + (r.locked ? ' locked' : '') }, h('div', { class: 'grow' }, h('b', {}, r.name), h('div', { class: 'muted small' }, sub)),
       h('label', { class: 'small muted' }, 'Deliver ', r.input),
       r.locked ? null : [
-        r.kind === 'usual' && r.usual > 1 ? h('button', { type: 'button', onclick: () => set(Math.floor(r.usual / 2)) }, 'Half') : null,
         h('button', { type: 'button', onclick: () => set(0) }, 'Remove'),
         r.kind === 'usual' ? h('button', { type: 'button', class: 'linkbtn', onclick: () => set(r.usual) }, 'Usual') : null]);
     return r;
