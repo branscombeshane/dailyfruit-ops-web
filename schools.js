@@ -5,7 +5,7 @@
 'use strict';
 
 const SCH_CATS = [['fruit', 'Fruit'], ['green', 'Green veg'], ['yellow', 'Yellow veg'], ['carrots', 'Carrots'], ['onions', 'Onions']];
-const SCH_SUBS = [['week', 'Week'], ['schools', 'Schools'], ['routes', 'Routes'], ['contractors', 'Contractors'], ['products', 'Products'], ['import', 'Import schedule']];
+const SCH_SETUP = [['schools', 'Schools'], ['routes', 'Routes'], ['contractors', 'Contractors'], ['products', 'Products'], ['import', 'Import schedule']];
 const SCH_DAYS = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const DEPT_NAME = 'GAUTENG DEPARTMENT OF EDUCATION';
 const DEPT_ADDRESS = '111 COMMISSIONER STREET, JOHANNESBURG';
@@ -24,9 +24,13 @@ function schWeekTitle(w) { return w ? `Week ${w.week_no || '?'} · ${niceDate(w.
 
 async function viewSchools(main) {
   if (!canSchools()) { main.replaceChildren(h('div', { class: 'empty' }, 'You do not have access to Schools. An admin can switch it on under Users.')); return; }
-  const sub = state.schoolsSub || 'week';
-  const nav = h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Schools'),
-    h('span', { class: 'seg schnav' }, SCH_SUBS.map(([k, label]) => h('button', { class: sub === k ? 'primary' : '', onclick: () => { state.schoolsSub = k; renderTab(); } }, label))));
+  const sub = state.schoolsSub || 'week', setup = sub !== 'week';
+  const go = (k) => { state.schoolsSub = k; if (k !== 'week') state.schoolsSetup = k; renderTab(); };
+  const nav = h('div', {}, h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Schools'),
+    h('span', { class: 'seg schnav' }, h('button', { class: setup ? '' : 'primary', onclick: () => go('week') }, '📅 This week'),
+      h('button', { class: setup ? 'primary' : '', onclick: () => go(state.schoolsSetup || 'schools') }, '⚙ Setup'))),
+  setup ? h('div', { class: 'toolbar' }, h('span', { class: 'seg schnav' }, SCH_SETUP.map(([k, label]) => h('button', { class: sub === k ? 'primary' : '', onclick: () => go(k) }, label))),
+    h('span', { class: 'muted' }, 'Done once a quarter, when the contractors send the department\'s new schedules.')) : null);
   const view = { week: schWeekView, schools: schSchoolsView, routes: schRoutesView, contractors: schContractorsView, products: schProductsView, import: schImportView }[sub] || schWeekView;
   await view(main, nav);
 }
@@ -88,21 +92,28 @@ function schByRoute(base, d) {
 }
 
 // ------------------------------------------------------------------------------------------------
-// Week
+// This week: the four weekly steps (Shane, 5 Dec 2026). 1 Ricky's costs, 2 selling prices, 3 invoice the contractors
+// (Thursday / Friday before the delivery week), 4 the admin team prints the driver delivery schedules and the PODs.
 // ------------------------------------------------------------------------------------------------
+const schWhen = (at, by) => (at ? `${niceDate(String(at).slice(0, 10))} ${new Date(at).toLocaleTimeString('en-ZA', { hour: '2-digit', minute: '2-digit' })}${by ? ' · ' + by : ''}` : '');
+async function schMark(weekId, step) { try { await q(sb.rpc('school_week_mark', { p_week_id: weekId, p_step: step })); } catch (e) { console.warn(e); } }
+
 async function schWeekView(main, nav) {
   const base = await schBase();
   if (!base.weeks.length) {
-    main.replaceChildren(nav, h('div', { class: 'empty' }, 'No schedule yet. ', h('button', { class: 'primary', onclick: () => { state.schoolsSub = 'import'; renderTab(); } }, 'Import a schedule')));
+    main.replaceChildren(nav, h('div', { class: 'empty' }, 'No schedule yet. ', h('button', { class: 'primary', onclick: () => { state.schoolsSub = 'import'; state.schoolsSetup = 'import'; renderTab(); } }, 'Import a schedule')));
     return;
   }
   if (!base.weeks.some((w) => w.id === state.schoolWeek)) {
+    // The week being worked on: the next delivery week (invoiced the Thursday / Friday before it).
     const today = isoToday();
-    const cur = base.weeks.find((w) => addDays(w.week_start, 6) >= today) || base.weeks[base.weeks.length - 1];
+    const cur = base.weeks.find((w) => addDays(w.week_start, 4) >= today) || base.weeks[base.weeks.length - 1];
     state.schoolWeek = cur.id;
   }
   const idx = base.weeks.findIndex((w) => w.id === state.schoolWeek);
-  const d = await schWeekData(base, state.schoolWeek);
+  const prevWeek = base.weeks[idx - 1] || null;
+  const [d, prevProds] = await Promise.all([schWeekData(base, state.schoolWeek),
+    prevWeek ? q(sb.from('school_week_products').select('*').eq('week_id', prevWeek.id)) : []]);
   const w = d.week;
   const go = (n) => { const x = base.weeks[idx + n]; if (x) { state.schoolWeek = x.id; renderTab(); } };
   const weekSel = h('select', { onchange: (e) => { state.schoolWeek = Number(e.target.value); renderTab(); } },
@@ -114,68 +125,222 @@ async function schWeekView(main, nav) {
     w.quarter ? h('span', { class: 'badge' }, w.quarter) : null);
 
   const inWeek = [...d.bySchool.values()].filter((v) => v.sc);
-  const learners = inWeek.reduce((s, v) => s + (v.sc.learners || 0), 0);
-  const goods = d.invLines.reduce((s, l) => s + Number(l.amount || 0), 0);
-  const costs = d.invLines.reduce((s, l) => s + Number(l.cost_amount || 0), 0);
-  const noCost = d.invLines.some((l) => l.cost_amount == null || (Number(l.cost_amount) === 0 && Number(l.quantity) > 0));
+  const cats = SCH_CATS.filter(([c]) => inWeek.some((v) => Number(v.sc[c]) > 0));
+  const wp = new Map(d.wprods.map((x) => [x.category, x]));
+
+  // Step states
+  const inv = schInvoiceNeeds(base, d);
+  const st = [
+    { n: 1, title: 'Costs from Ricky', done: !!w.costs_at, text: w.costs_at ? 'Entered ' + schWhen(w.costs_at, w.costs_by) : 'To do: enter this week\'s costs', id: 'sch-step-prices' },
+    { n: 2, title: 'Selling prices', done: !!w.prices_at, text: w.prices_at ? 'Set ' + schWhen(w.prices_at, w.prices_by) : 'To do: check the margins, set the prices', id: 'sch-step-prices' },
+    { n: 3, title: 'Invoice the contractors', done: inv.need > 0 && inv.done >= inv.need, text: inv.need ? `${inv.done} of ${inv.need} invoices made in Sage` : 'Nothing to invoice', id: 'sch-step-inv' },
+    { n: 4, title: 'Print for the drivers', done: !!(w.drivers_printed_at && w.pods_printed_at),
+      text: [w.drivers_printed_at ? 'Schedules ' + schWhen(w.drivers_printed_at, w.drivers_printed_by) : 'Schedules not printed', w.pods_printed_at ? 'PODs ' + schWhen(w.pods_printed_at, w.pods_printed_by) : 'PODs not printed'].join(' · '), id: 'sch-step-print' },
+  ];
+  const strip = h('div', { class: 'schsteps' }, st.map((s) => h('button', { class: 'schstep' + (s.done ? ' done' : ''), onclick: () => document.getElementById(s.id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }) },
+    h('span', { class: 'stepnum' }, s.done ? '✓' : s.n), h('span', {}, h('b', {}, s.title), h('span', { class: 'small muted' }, s.text)))));
+  const head = (s, extra) => h('div', { class: 'head' }, h('span', { class: 'stepnum' + (s.done ? ' done' : '') }, s.done ? '✓' : s.n), s.title, h('span', { class: 'muted hide-sm' }, ' · ' + s.text), h('span', { class: 'spacer' }), extra || null);
+
+  main.replaceChildren(nav, bar, strip,
+    schStepPrices(base, d, cats, wp, prevProds, prevWeek, st[0], st[1], head),
+    schStepInvoices(base, d, st[2], head, inv),
+    schStepPrint(base, d, st[3], head),
+    ...schWeekSchools(base, d, inWeek, cats, wp));
+}
+
+// Steps 1 and 2: the week's products, Ricky's costs and the selling prices, with the margin worked out as you type.
+function schStepPrices(base, d, cats, wp, prevProds, prevWeek, s1, s2, head) {
+  const prev = new Map(prevProds.map((x) => [x.category, x]));
+  const show = SCH_CATS.filter(([c]) => cats.some((k) => k[0] === c) || wp.has(c));
+  const totals = { sales: h('b'), cost: h('b'), profit: h('b'), pct: h('b') };
+  const rows = show.map(([c, label]) => {
+    const cur = wp.get(c), pv = prev.get(c);
+    const opts = base.products.filter((p) => p.category === c && (p.active || (cur && cur.product_id === p.id)));
+    const sel = h('select', {}, h('option', { value: '' }, '– choose –'), opts.map((p) => h('option', { value: p.id, selected: cur && cur.product_id === p.id }, p.name)));
+    const cost = h('input', { type: 'number', step: '0.0001', min: 0, class: 'schmoney', value: cur && cur.cost != null ? Number(cur.cost) : '' });
+    const price = h('input', { type: 'number', step: '0.01', min: 0, class: 'schmoney', value: cur && cur.price != null ? Number(cur.price) : '' });
+    const qty = d.invLines.filter((l) => l.category === c).reduce((s, l) => s + Number(l.quantity), 0);
+    const prod = () => base.product.get(Number(sel.value)) || {};
+    const unitTxt = () => (prod().unit === 'each' ? 'each' : 'kg');
+    const margin = h('td', { class: 'num' }), week = h('td', { class: 'num hide-sm' }), unit = h('span', { class: 'muted small' });
+    const r = { c, sel, cost, price, qty, pv, margin, week, unit };
+    r.calc = () => {
+      unit.textContent = ' per ' + unitTxt();
+      const cv = cost.value === '' ? null : Number(cost.value), pr = price.value === '' ? null : Number(price.value);
+      r.sales = pr == null ? 0 : Math.round(qty * pr * 100) / 100; r.costAmt = cv == null ? null : Math.round(qty * cv * 100) / 100;
+      if (cv == null || pr == null) margin.replaceChildren(h('span', { class: 'muted' }, cv == null ? 'no cost' : 'no price'));
+      else margin.replaceChildren(h('span', { class: pr < cv ? 'warntext' : '' }, `${money(pr - cv)} · ${pr ? Math.round((pr - cv) / pr * 1000) / 10 : 0}%`));
+      week.replaceChildren(...[qty && pr != null ? h('div', {}, money(r.sales)) : '–', qty && pr != null && cv != null ? h('div', { class: 'small muted' }, 'profit ' + money(r.sales - r.costAmt)) : null].filter(Boolean));
+    };
+    for (const el of [cost, price]) el.addEventListener('input', () => { r.calc(); sum(); });
+    sel.addEventListener('change', () => { const p = prod(); if (p.id) { if (cost.value === '') cost.value = p.cost != null ? Number(p.cost) : ''; if (price.value === '') price.value = p.price ?? ''; } r.calc(); sum(); });
+    const pvTxt = pv ? `${pv.cost != null ? money(pv.cost) : '–'} → ${pv.price != null ? money(pv.price) : '–'}` + (pv.product_id !== (cur && cur.product_id) && base.product.get(pv.product_id) ? ` (${base.product.get(pv.product_id).name})` : '') : '–';
+    r.row = h('tr', {}, h('td', {}, h('b', {}, label)), h('td', {}, sel), h('td', { class: 'num' }, qty ? `${schNum(qty)} ${unitTxt() === 'each' ? '' : 'kg'}` : '–'),
+      h('td', { class: 'num muted hide-sm' }, pvTxt), h('td', {}, 'R ', cost, unit), h('td', {}, 'R ', price), margin, week);
+    return r;
+  });
+  function sum() {
+    const sales = rows.reduce((s, r) => s + (r.sales || 0), 0), cost = rows.reduce((s, r) => s + (r.costAmt || 0), 0);
+    totals.sales.textContent = money(sales); totals.cost.textContent = money(cost); totals.profit.textContent = money(sales - cost);
+    totals.pct.textContent = sales ? Math.round((sales - cost) / sales * 1000) / 10 + '%' : '–';
+  }
+  rows.forEach((r) => r.calc()); sum();
+  const copyPrev = (k) => { for (const r of rows) if (r.pv && r.pv[k] != null && (!r.sel.value || Number(r.sel.value) === r.pv.product_id)) { if (!r.sel.value) r.sel.value = r.pv.product_id; r[k === 'cost' ? 'cost' : 'price'].value = Number(r.pv[k]); r.calc(); } sum(); };
+  const save = async (btn, step) => {
+    if (d.invoices.length && !confirm('Invoices for this week are already recorded in Sage. Change the products / prices anyway? (Re-do the invoices if the totals change.)')) return;
+    const missing = rows.filter((r) => r.qty && (!r.sel.value || (step === 'costs' ? r.cost.value === '' : r.price.value === '')));
+    if (missing.length && !confirm(`${missing.map((r) => SCH_CATS.find((k) => k[0] === r.c)[1]).join(', ')} ${missing.length === 1 ? 'has' : 'have'} no ${step === 'costs' ? 'cost' : 'selling price'} yet. Save anyway?`)) return;
+    btn.disabled = true;
+    try {
+      const up = rows.filter((r) => r.sel.value).map((r) => ({ week_id: d.week.id, category: r.c, product_id: Number(r.sel.value),
+        price: r.price.value === '' ? null : Number(r.price.value), cost: r.cost.value === '' ? null : Number(r.cost.value) }));
+      if (up.length) await q(sb.from('school_week_products').upsert(up, { onConflict: 'week_id,category' }));
+      await schMark(d.week.id, step);
+      toast(step === 'costs' ? 'Costs saved' : 'Selling prices saved'); renderTabKeepScroll();
+    } catch (err) { fail(err); } finally { btn.disabled = false; }
+  };
+  return h('div', { class: 'panel', id: 'sch-step-prices' },
+    head(s1), h('div', { class: 'head sub' }, h('span', { class: 'stepnum' + (s2.done ? ' done' : '') }, s2.done ? '✓' : 2), s2.title, h('span', { class: 'muted hide-sm' }, ' · ' + s2.text)),
+    h('div', { class: 'xscroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', {}, 'Product'), h('th', { class: 'num' }, 'On the schedule'),
+      h('th', { class: 'num hide-sm' }, prevWeek ? `Week ${prevWeek.week_no || ''}: cost → price` : 'Last week'), h('th', {}, '1 · Cost (Ricky)'), h('th', {}, '2 · Selling price'), h('th', { class: 'num' }, 'Margin'), h('th', { class: 'num hide-sm' }, 'This week'))),
+    h('tbody', {}, rows.map((r) => r.row)),
+    h('tfoot', {}, h('tr', {}, h('th', { colspan: 3 }, 'Goods this week (excl. VAT 0%)'), h('th', { class: 'hide-sm' }), h('th', {}, 'cost ', totals.cost), h('th', {}, 'sales ', totals.sales),
+      h('th', { class: 'num' }, totals.pct), h('th', { class: 'num hide-sm' }, 'profit ', totals.profit))))),
+    h('div', { class: 'pad', style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' },
+      prevWeek ? h('button', { onclick: () => copyPrev('cost') }, '↺ Last week\'s costs') : null,
+      h('button', { class: s1.done ? '' : 'primary', onclick: (e) => save(e.target, 'costs') }, '1 · Save costs'),
+      h('span', { class: 'spacer' }),
+      prevWeek ? h('button', { onclick: () => copyPrev('price') }, '↺ Last week\'s prices') : null,
+      h('button', { class: s1.done && !s2.done ? 'primary' : '', onclick: (e) => save(e.target, 'prices') }, '2 · Save selling prices')),
+    h('div', { class: 'pad muted small', style: 'padding-top:0' }, 'Costs and prices are per kg (each for fruit), excl. VAT, and belong to this week only. Quantities are the department\'s schedule, rounded per school.'));
+}
+
+// Which Sage invoices this week needs: per contractor a goods invoice (if any goods) and a delivery invoice (if schools).
+function schInvoiceNeeds(base, d) {
   const delSchools = schDeliverySchools(d);
-  let delTotal = 0, delMissing = false;
-  for (const [cid, n] of delSchools) { const c = base.contractor.get(cid); if (c && c.delivery_fee != null) delTotal += n * Number(c.delivery_fee); else delMissing = true; }
+  const cons = [...new Set([...d.invLines.map((l) => l.contractor_id), ...delSchools.keys()])].map((id) => base.contractor.get(id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+  let need = 0, done = 0;
+  for (const c of cons) for (const kind of ['goods', 'delivery']) {
+    if (kind === 'goods' && !d.invLines.some((l) => l.contractor_id === c.id && Number(l.quantity) > 0)) continue;
+    if (kind === 'delivery' && !delSchools.get(c.id)) continue;
+    need++; if (d.invoices.some((x) => x.contractor_id === c.id && x.kind === kind && x.sage_number)) done++;
+  }
+  return { cons, delSchools, need, done };
+}
+
+// Step 3: the invoices to make in Sage per contractor, and their Sage numbers once made.
+function schStepInvoices(base, d, s3, head, info) {
+  const w = d.week, { cons, delSchools } = info;
+  const inv = (cid, kind) => d.invoices.find((x) => x.contractor_id === cid && x.kind === kind) || {};
+  const inputs = [];
+  const mk = (c, kind, total) => {
+    const x = inv(c.id, kind);
+    const num = h('input', { value: x.sage_number || '', placeholder: 'Sage invoice no.', style: 'width:140px' });
+    const date = h('input', { type: 'date', value: x.invoice_date || addDays(w.week_start, -4) });
+    inputs.push({ c, kind, total, num, date, had: !!x.id });
+    return h('div', { class: 'schinvno' }, num, date, x.sage_number ? h('span', { class: 'badge green' }, '✓ made') : h('span', { class: 'badge' }, 'to make'));
+  };
+  const cards = cons.map((c) => {
+    const lines = d.invLines.filter((l) => l.contractor_id === c.id);
+    const goods = lines.reduce((s, l) => s + Number(l.amount), 0), cost = lines.reduce((s, l) => s + Number(l.cost_amount || 0), 0);
+    const nSch = delSchools.get(c.id) || 0, fee = c.delivery_fee != null ? Number(c.delivery_fee) : null;
+    return h('div', { class: 'schinv' }, h('div', { class: 'wtitle' }, c.name, h('span', { class: 'muted' }, ' · Sage customer: ', c.sage_customer || h('span', { class: 'warntext' }, 'not set (Setup › Contractors)'))),
+      h('div', { class: 'schinvgrid' },
+        h('div', {}, h('div', { class: 'schinvhead' }, h('b', {}, 'Goods invoice'), h('b', {}, money(goods))),
+          h('div', { class: 'xscroll' }, h('table', { class: 'compact' }, h('thead', {}, h('tr', {}, h('th', {}, 'Description'), h('th', { class: 'num' }, 'Quantity'), h('th', { class: 'num' }, 'Excl. price'), h('th', { class: 'num' }, 'Excl. total'))),
+            h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, l.invoice_desc || l.product), h('td', { class: 'num' }, schNum(l.quantity)),
+              h('td', { class: 'num' }, l.price != null ? money(l.price) : h('span', { class: 'warntext' }, 'no price')), h('td', { class: 'num' }, money(l.amount))))))),
+          h('div', { class: 'small muted' }, 'VAT 0%', cost ? ` · profit ${money(goods - cost)} (${goods ? Math.round((goods - cost) / goods * 100) : 0}%)` : ''),
+          lines.length ? mk(c, 'goods', goods) : null),
+        h('div', {}, h('div', { class: 'schinvhead' }, h('b', {}, 'Delivery invoice'), h('b', {}, fee == null ? '–' : money(nSch * fee))),
+          h('div', {}, fee == null ? h('span', { class: 'warntext' }, `${schPlural(nSch, 'school')} – set ${conName(c)}'s delivery fee under Setup › Contractors`)
+            : `${schPlural(nSch, 'school')} × ${money(fee)} per school`),
+          nSch ? mk(c, 'delivery', fee == null ? null : nSch * fee) : null)));
+  });
+  const save = async (btn) => {
+    btn.disabled = true;
+    try {
+      const up = inputs.filter((x) => x.num.value.trim()).map((x) => ({ week_id: w.id, contractor_id: x.c.id, kind: x.kind, sage_number: x.num.value.trim(), invoice_date: x.date.value || null, total: x.total }));
+      if (up.length) await q(sb.from('school_invoices').upsert(up, { onConflict: 'week_id,contractor_id,kind' }));
+      for (const x of inputs.filter((y) => !y.num.value.trim() && y.had)) await q(sb.from('school_invoices').delete().eq('week_id', w.id).eq('contractor_id', x.c.id).eq('kind', x.kind));
+      toast('Invoice numbers saved'); renderTabKeepScroll();
+    } catch (err) { fail(err); } finally { btn.disabled = false; }
+  };
+  return h('div', { class: 'panel', id: 'sch-step-inv' }, head(s3, h('button', { onclick: () => schPrintInvoices(base, d) }, '🖨 Invoice details')),
+    !w.prices_at ? h('div', { class: 'pad warntext' }, 'The selling prices for this week are not confirmed yet (step 2): the totals below use the prices as they stand.') : null,
+    cons.length ? h('div', { class: 'pad' }, h('p', { class: 'muted', style: 'margin-top:0' }, `Make these in Sage (Pyroca) on ${niceDate(addDays(w.week_start, -4))} or ${niceDate(addDays(w.week_start, -3))}, then type in the Sage invoice numbers.`), cards,
+      h('div', { style: 'display:flex;gap:8px;margin-top:10px' }, h('button', { class: s3.done ? '' : 'primary', onclick: (e) => save(e.target) }, '3 · Save invoice numbers')))
+      : h('div', { class: 'empty' }, 'Nothing on the schedule this week.'));
+}
+
+// Step 4: what the admin team prints, per route.
+function schStepPrint(base, d, s4, head) {
+  const groups = schByRoute(base, d);
+  const w = d.week;
+  const prnt = (kind, gs, list) => { if (kind === 'drivers') schPrintDrivers(base, d, gs); else schPrintNotes(base, d, list); schMark(w.id, kind === 'drivers' ? 'drivers' : 'pods').then(() => setTimeout(renderTabKeepScroll, 1500)); };
+  const changedBy = (g) => new Set(d.lines.filter((l) => l.changed && g.list.some((v) => v.school && v.school.id === l.school_id)).map((l) => l.school_id)).size;
+  const routed = groups.filter((g) => g.route);
+  return h('div', { class: 'panel', id: 'sch-step-print' }, head(s4),
+    h('div', { class: 'pad', style: 'display:flex;gap:8px;flex-wrap:wrap;align-items:center' },
+      h('button', { class: 'primary', onclick: () => prnt('drivers', routed) }, '🚚 All driver delivery schedules'),
+      h('button', { class: 'primary', onclick: () => prnt('pods', null, routed.flatMap((g) => g.list)) }, '📄 All PODs for signature'),
+      h('button', { onclick: () => schPrintPacking(base, d) }, '📦 Packing list'),
+      h('span', { class: 'muted small' }, 'Swaps and shortages print on both: put them in first (tap a school under "Schools this week").')),
+    h('div', { class: 'xscroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Day'), h('th', {}, 'Route'), h('th', { class: 'hide-sm' }, 'Driver'), h('th', { class: 'num' }, 'Schools'), h('th', { class: 'num' }, 'Swaps'), h('th', {}, 'Print'))),
+      h('tbody', {}, groups.map((g) => {
+        const date = g.route ? schDeliveryDate(w.week_start, g.route) : null, ch = changedBy(g);
+        return h('tr', {}, h('td', {}, date ? niceDate(date) : '–'), h('td', {}, g.route ? g.route.name : h('span', { class: 'warntext' }, 'No route: give these schools a route under Setup › Schools')),
+          h('td', { class: 'hide-sm' }, g.route ? g.route.driver || '' : ''), h('td', { class: 'num' }, g.list.length), h('td', { class: 'num' + (ch ? ' warntext' : '') }, ch || '–'),
+          h('td', { style: 'white-space:nowrap' }, g.route ? [h('button', { onclick: () => prnt('drivers', [g]) }, '🚚 Schedule'), ' ', h('button', { onclick: () => prnt('pods', null, g.list) }, '📄 PODs')] : null));
+      })))));
+}
+
+// Below the steps: the schools of the week per route (swaps / shortages, signed PODs back).
+function schWeekSchools(base, d, inWeek, cats, wp) {
+  const w = d.week;
   const signed = inWeek.filter((v) => { const p = d.proofBy.get(v.school.id); return p && p.photo_path; }).length;
   const changes = d.lines.filter((l) => l.changed);
   const changedSchools = new Set(changes.map((l) => l.school_id)).size;
-
+  const learners = inWeek.reduce((s, v) => s + (v.sc.learners || 0), 0);
   const tiles = h('div', { class: 'tiles' },
     tile('Schools', schNum(inWeek.length), () => schSchoolsDialog(base, d, 'Schools this week', inWeek)),
     tile('Learners', schNum(learners), () => schSchoolsDialog(base, d, 'Learners per school', inWeek)),
-    tile('Goods invoices', money(goods), () => schInvoicesDialog(base, d)),
-    tile('Delivery invoices', delMissing ? money(delTotal) + ' *' : money(delTotal), () => schInvoicesDialog(base, d), delMissing ? 'warn' : ''),
-    tile('Profit on goods' + (noCost ? ' *' : ''), money(goods - costs), () => schInvoicesDialog(base, d), noCost ? 'warn' : ''),
-    tile('Signed notes back', `${signed} / ${inWeek.length}`, () => schProofDialog(base, d, inWeek), signed < inWeek.length && w.week_start < isoToday() ? 'warn' : ''),
-    tile('Swaps / shortages', schNum(changedSchools), () => schChangesDialog(base, d, changes)));
-
-  const actions = h('div', { class: 'toolbar' },
-    h('button', { onclick: () => schInvoicesDialog(base, d) }, '🧾 Invoices'),
-    h('button', { onclick: () => schPrintPacking(base, d) }, '📦 Packing list'),
-    h('button', { onclick: () => schPrintChooser(base, d, 'drivers') }, '🚚 Driver lists'),
-    h('button', { onclick: () => schPrintChooser(base, d, 'notes') }, '📄 Delivery notes'),
-    h('span', { class: 'spacer' }),
-    delMissing ? h('span', { class: 'warntext' }, '* set each contractor\'s delivery fee under Contractors') : null,
-    noCost && !delMissing ? h('span', { class: 'warntext' }, '* a product has no cost price') : null);
-
-  const cats = SCH_CATS.filter(([c]) => inWeek.some((v) => Number(v.sc[c]) > 0));
-  const wp = new Map(d.wprods.map((x) => [x.category, x]));
+    tile('Swaps / shortages', schNum(changedSchools), () => schChangesDialog(base, d, changes)),
+    tile('Signed PODs back', `${signed} / ${inWeek.length}`, () => schProofDialog(base, d, inWeek), signed < inWeek.length && w.week_start < isoToday() ? 'warn' : ''));
   const colName = (c) => { const x = wp.get(c); const p = x && base.product.get(x.product_id); return p ? p.name + (p.bag_size ? ' (bags)' : '') : SCH_CATS.find((k) => k[0] === c)[1]; };
   const panels = schByRoute(base, d).map((g) => {
     const date = g.route ? schDeliveryDate(w.week_start, g.route) : null;
     const tot = {};
-    return h('div', { class: 'panel' }, h('div', { class: 'head' }, g.route ? `${SCH_DAYS[g.route.weekday]} · ${g.route.name}` : 'No route',
-      h('span', { class: 'muted' }, [date ? niceDate(date) : 'give these schools a route under Schools', g.route && g.route.driver ? ' · ' + g.route.driver : '', ` · ${schPlural(g.list.length, 'school')}`].join('')),
-      h('span', { class: 'spacer' }), g.route ? h('button', { onclick: () => schPrintDrivers(base, d, [g]) }, '🚚 Driver list') : null,
-      g.route ? h('button', { onclick: () => schPrintNotes(base, d, g.list) }, '📄 Notes') : null),
-    h('table', {}, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, 'Stop'), h('th', {}, 'School'), h('th', { class: 'hide-sm' }, 'Contractor'),
-      h('th', { class: 'num hide-sm' }, 'Learners'), cats.map(([c]) => h('th', { class: 'num' }, colName(c))), h('th', {}, 'Changes'), h('th', {}, 'Signed note'))),
-    h('tbody', {}, g.list.map((v) => {
-      const p = d.proofBy.get(v.school.id);
-      const extra = v.lines.filter((l) => l.changed);
-      return h('tr', { class: 'click', onclick: () => schSchoolWeek(base, d, v) },
-        h('td', { class: 'num' }, v.school.stop ?? '–'), h('td', {}, v.school.name, !v.sc ? h('span', { class: 'badge manual' }, 'not on the schedule') : null),
-        h('td', { class: 'hide-sm' }, conName(base.contractor.get(v.sc ? v.sc.contractor_id : v.school.contractor_id))),
-        h('td', { class: 'num hide-sm' }, v.sc ? schNum(v.sc.learners) : ''),
-        cats.map(([c]) => {
-          const x = wp.get(c);
-          const l = x && v.lines.find((y) => y.product_id === x.product_id);
-          if (l) tot[c] = (tot[c] || 0) + Number(l.bags != null ? l.bags : l.quantity);
-          return h('td', { class: 'num' + (l && l.changed ? ' warntext' : '') }, l ? schShortQty(l) : '–');
-        }),
-        h('td', {}, extra.length ? extra.map((l) => h('div', { class: 'small warntext' }, `${l.product}: ${schQty(l)}`)) : h('span', { class: 'muted' }, '')),
-        h('td', {}, p && p.photo_path ? h('span', { class: 'badge green' }, '✓ back') : p && p.delivered ? h('span', { class: 'badge' }, 'delivered') : h('span', { class: 'muted' }, '–')));
-    })),
-    h('tfoot', {}, h('tr', {}, h('th', {}), h('th', {}, 'Total'), h('th', { class: 'hide-sm' }), h('th', { class: 'num hide-sm' }, schNum(g.list.reduce((s, v) => s + (v.sc ? v.sc.learners || 0 : 0), 0))),
-      cats.map(([c]) => h('th', { class: 'num' }, schNum(tot[c] || 0))), h('th', {}), h('th', {})))));
+    const ch = g.list.filter((v) => v.lines.some((l) => l.changed)).length;
+    const back = g.list.filter((v) => { const p = d.proofBy.get(v.school.id); return p && p.photo_path; }).length;
+    const key = 'r' + (g.route ? g.route.id : 0);
+    state.schOpen = state.schOpen || new Set();
+    const det = h('details', { class: 'panel', open: state.schOpen.has(key) || null, ontoggle: (e) => { if (e.target.open) state.schOpen.add(key); else state.schOpen.delete(key); } },
+      h('summary', { class: 'head', style: 'cursor:pointer' }, g.route ? `${SCH_DAYS[g.route.weekday]} · ${g.route.name}` : 'No route',
+        h('span', { class: 'muted' }, [date ? niceDate(date) : '', g.route && g.route.driver ? g.route.driver : '', schPlural(g.list.length, 'school'), ch ? `${ch} with swaps` : '', `${back} POD${back === 1 ? '' : 's'} back`].filter(Boolean).join(' · '))),
+      h('div', { class: 'xscroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, 'Stop'), h('th', {}, 'School'), h('th', { class: 'hide-sm' }, 'Contractor'),
+        h('th', { class: 'num hide-sm' }, 'Learners'), cats.map(([c]) => h('th', { class: 'num' }, colName(c))), h('th', {}, 'Swaps / shortages'), h('th', {}, 'Signed POD'))),
+      h('tbody', {}, g.list.map((v) => {
+        const p = d.proofBy.get(v.school.id);
+        const extra = v.lines.filter((l) => l.changed);
+        return h('tr', { class: 'click', onclick: () => schSchoolWeek(base, d, v) },
+          h('td', { class: 'num' }, v.school.stop ?? '–'), h('td', {}, v.school.name, !v.sc ? h('span', { class: 'badge manual' }, 'not on the schedule') : null),
+          h('td', { class: 'hide-sm' }, conName(base.contractor.get(v.sc ? v.sc.contractor_id : v.school.contractor_id))),
+          h('td', { class: 'num hide-sm' }, v.sc ? schNum(v.sc.learners) : ''),
+          cats.map(([c]) => {
+            const x = wp.get(c);
+            const l = x && v.lines.find((y) => y.product_id === x.product_id);
+            if (l) tot[c] = (tot[c] || 0) + Number(l.bags != null ? l.bags : l.quantity);
+            return h('td', { class: 'num' + (l && l.changed ? ' warntext' : '') }, l ? schShortQty(l) : '–');
+          }),
+          h('td', {}, extra.length ? extra.map((l) => h('div', { class: 'small warntext' }, `${l.product}: ${schQty(l)}`)) : h('span', { class: 'muted' }, '')),
+          h('td', {}, p && p.photo_path ? h('span', { class: 'badge green' }, '✓ back') : p && p.delivered ? h('span', { class: 'badge' }, 'delivered') : h('span', { class: 'muted' }, '–')));
+      })),
+      h('tfoot', {}, h('tr', {}, h('th', {}), h('th', {}, 'Total'), h('th', { class: 'hide-sm' }), h('th', { class: 'num hide-sm' }, schNum(g.list.reduce((s, v) => s + (v.sc ? v.sc.learners || 0 : 0), 0))),
+        cats.map(([c]) => h('th', { class: 'num' }, schNum(tot[c] || 0))), h('th', {}), h('th', {}))))));
+    return det;
   });
-
-  main.replaceChildren(nav, bar, tiles, schWeekProducts(base, d), actions, ...panels);
+  return [h('h2', { class: 'schh2' }, 'Schools this week', h('span', { class: 'muted small' }, ' · tap a route, then a school, for swaps, shortages and the signed POD')), tiles, ...panels];
 }
 
 // Schools per contractor that get a delivery this week (for the delivery invoice).
@@ -187,42 +352,6 @@ function schDeliverySchools(d) {
     m.set(v.sc.contractor_id, (m.get(v.sc.contractor_id) || 0) + 1);
   }
   return m;
-}
-
-// The week's product and price per category.
-function schWeekProducts(base, d) {
-  const wp = new Map(d.wprods.map((x) => [x.category, x]));
-  const rows = SCH_CATS.map(([c, label]) => {
-    const cur = wp.get(c);
-    const opts = base.products.filter((p) => p.category === c && (p.active || (cur && cur.product_id === p.id)));
-    const sel = h('select', {}, h('option', { value: '' }, '– choose –'), opts.map((p) => h('option', { value: p.id, selected: cur && cur.product_id === p.id }, p.name)));
-    const price = h('input', { type: 'number', step: '0.01', min: 0, style: 'width:90px', value: cur && cur.price != null ? cur.price : '' });
-    const cost = h('input', { type: 'number', step: '0.0001', min: 0, style: 'width:90px', value: cur && cur.cost != null ? Number(cur.cost) : '' });
-    sel.addEventListener('change', () => { const p = base.product.get(Number(sel.value)); if (p) { price.value = p.price ?? ''; cost.value = p.cost != null ? Number(p.cost) : ''; } });
-    const totalQty = d.invLines.filter((l) => l.category === c).reduce((s, l) => s + Number(l.quantity), 0);
-    const unit = (cur && base.product.get(cur.product_id) || {}).unit === 'each' ? '' : ' kg';
-    return { c, sel, price, cost, row: h('tr', {}, h('td', {}, label), h('td', {}, sel), h('td', { class: 'num' }, totalQty ? schNum(totalQty) + unit : '–'),
-      h('td', {}, 'R ', price), h('td', { class: 'hide-sm' }, 'R ', cost)) };
-  });
-  const save = async (btn) => {
-    if (d.invoices.length && !confirm('Invoices for this week are already recorded. Change the products / prices anyway?')) return;
-    btn.disabled = true;
-    try {
-      const up = rows.filter((r) => r.sel.value).map((r) => ({ week_id: d.week.id, category: r.c, product_id: Number(r.sel.value),
-        price: r.price.value === '' ? null : Number(r.price.value), cost: r.cost.value === '' ? null : Number(r.cost.value) }));
-      if (up.length) await q(sb.from('school_week_products').upsert(up, { onConflict: 'week_id,category' }));
-      const gone = rows.filter((r) => !r.sel.value).map((r) => r.c);
-      if (gone.length) await q(sb.from('school_week_products').delete().eq('week_id', d.week.id).in('category', gone));
-      toast('Saved'); renderTabKeepScroll();
-    } catch (err) { fail(err); } finally { btn.disabled = false; }
-  };
-  return h('details', { class: 'panel', open: d.wprods.length < 5 || null },
-    h('summary', { class: 'head', style: 'cursor:pointer' }, 'Products and prices this week',
-      h('span', { class: 'muted' }, ' · ' + SCH_CATS.map(([c]) => { const x = wp.get(c); const p = x && base.product.get(x.product_id); return p ? `${p.name} ${money(x.price)}` : null; }).filter(Boolean).join(' · '))),
-    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', {}, 'Product'), h('th', { class: 'num' }, 'On the schedule'), h('th', {}, 'Selling price (excl. VAT)'), h('th', { class: 'hide-sm' }, 'Cost price'))),
-      h('tbody', {}, rows.map((r) => r.row))),
-    h('div', { class: 'pad', style: 'display:flex;gap:8px;align-items:center' }, h('button', { class: 'primary', onclick: (e) => save(e.target) }, 'Save products and prices'),
-      h('span', { class: 'muted' }, 'Prices are kept with this week; a new week starts with the prices under Products.')));
 }
 
 function schSchoolsDialog(base, d, title, list) {
@@ -379,57 +508,6 @@ async function schShowFile(box, path) {
 }
 
 // ------------------------------------------------------------------------------------------------
-// Invoices
-// ------------------------------------------------------------------------------------------------
-function schInvoicesDialog(base, d) {
-  const w = d.week;
-  const delSchools = schDeliverySchools(d);
-  const cons = [...new Set([...d.invLines.map((l) => l.contractor_id), ...delSchools.keys()])].map((id) => base.contractor.get(id)).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
-  const inv = (cid, kind) => d.invoices.find((x) => x.contractor_id === cid && x.kind === kind) || {};
-  const inputs = [];
-  const sections = cons.map((c) => {
-    const lines = d.invLines.filter((l) => l.contractor_id === c.id);
-    const goods = lines.reduce((s, l) => s + Number(l.amount), 0), cost = lines.reduce((s, l) => s + Number(l.cost_amount || 0), 0);
-    const nSch = delSchools.get(c.id) || 0, fee = c.delivery_fee != null ? Number(c.delivery_fee) : null;
-    const mk = (kind, total) => {
-      const x = inv(c.id, kind);
-      const num = h('input', { value: x.sage_number || '', placeholder: 'Sage invoice no.', style: 'width:130px' });
-      const date = h('input', { type: 'date', value: x.invoice_date || addDays(w.week_start, -4) });
-      inputs.push({ c, kind, total, num, date, had: !!x.id });
-      return h('div', { style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:6px' }, h('span', { class: 'muted' }, 'Made in Sage:'), num, date,
-        x.sage_number ? h('span', { class: 'badge green' }, '✓ ' + x.sage_number) : null);
-    };
-    return h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, c.name, c.sage_customer ? h('span', { class: 'muted' }, ' · Sage: ' + c.sage_customer) : null),
-      h('b', {}, 'Goods invoice'),
-      h('div', { class: 'xscroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Description'), h('th', { class: 'num' }, 'Quantity'), h('th', { class: 'num' }, 'Excl. price'), h('th', { class: 'num' }, 'Excl. total'), h('th', { class: 'num hide-sm' }, 'Cost'))),
-        h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, l.invoice_desc || l.product), h('td', { class: 'num' }, schNum(l.quantity)), h('td', { class: 'num' }, l.price != null ? money(l.price) : h('span', { class: 'warntext' }, 'no price')),
-          h('td', { class: 'num' }, money(l.amount)), h('td', { class: 'num hide-sm muted' }, l.cost_amount != null ? money(l.cost_amount) : '–')))),
-        h('tfoot', {}, h('tr', {}, h('th', {}, 'Total (VAT 0%)'), h('th', {}), h('th', {}), h('th', { class: 'num' }, money(goods)),
-          h('th', { class: 'num hide-sm' }, cost ? `profit ${money(goods - cost)} (${goods ? Math.round((goods - cost) / goods * 100) : 0}%)` : ''))))),
-      mk('goods', goods),
-      h('div', { style: 'margin-top:12px' }, h('b', {}, 'Delivery invoice: '),
-        fee == null ? h('span', { class: 'warntext' }, `${schPlural(nSch, 'school')} – set ${conName(c)}'s delivery fee under Contractors`)
-          : `${schPlural(nSch, 'school')} × ${money(fee)} = ${money(nSch * fee)}`),
-      mk('delivery', fee == null ? null : nSch * fee));
-  });
-  const dlg = dialog(`Invoices · ${schWeekTitle(w)}`, h('div', {},
-    h('p', { class: 'muted', style: 'margin-top:0' }, `Invoice on ${niceDate(addDays(w.week_start, -4))} or ${niceDate(addDays(w.week_start, -3))}, before the delivery week. Quantities are the department's schedule, rounded per school (onions up, the rest to the nearest whole).`),
-    cons.length ? sections : h('p', { class: 'muted' }, 'Nothing on the schedule this week.')),
-  [{ label: 'Close' },
-    { label: '🖨 Print', run: () => { schPrintInvoices(base, d); return false; } },
-    { label: 'Save invoice numbers', class: 'primary', run: async () => {
-      const up = inputs.filter((x) => x.num.value.trim()).map((x) => ({ week_id: w.id, contractor_id: x.c.id, kind: x.kind, sage_number: x.num.value.trim(),
-        invoice_date: x.date.value || null, total: x.total }));
-      if (up.length) await q(sb.from('school_invoices').upsert(up, { onConflict: 'week_id,contractor_id,kind' }));
-      for (const x of inputs.filter((y) => !y.num.value.trim() && y.had)) {
-        await q(sb.from('school_invoices').delete().eq('week_id', w.id).eq('contractor_id', x.c.id).eq('kind', x.kind));
-      }
-      toast('Saved'); renderTabKeepScroll();
-    } }]);
-  dlg.classList.add('wide');
-}
-
-// ------------------------------------------------------------------------------------------------
 // Printouts (rendered into #printdoc; everything else is hidden while printing)
 // ------------------------------------------------------------------------------------------------
 async function schPrint(pages, title) {
@@ -446,26 +524,6 @@ async function schPrint(pages, title) {
   const done = () => { document.body.classList.remove('printing-doc'); box.remove(); document.title = old; window.removeEventListener('afterprint', done); };
   window.addEventListener('afterprint', done);
   setTimeout(() => window.print(), 50);
-}
-
-function schPrintChooser(base, d, kind) {
-  const groups = schByRoute(base, d);
-  const opts = [['all', 'All routes']].concat(groups.filter((g) => g.route).map((g) => [String(g.route.id), `${SCH_DAYS[g.route.weekday]} · ${g.route.name} (${g.list.length})`]));
-  if (kind === 'notes') for (const c of base.contractors) if (groups.some((g) => g.list.some((v) => v.sc && v.sc.contractor_id === c.id))) opts.push(['c' + c.id, `All of ${conName(c)}`]);
-  const sel = h('select', {}, opts.map(([v, l]) => h('option', { value: v }, l)));
-  dialog(kind === 'notes' ? 'Print delivery notes' : 'Print driver lists', h('div', {}, field('Which', sel),
-    h('p', { class: 'muted' }, kind === 'notes' ? 'One page per school, on the contractor\'s letterhead.' : 'One page per route, stops in order, with a column for the school to sign.')),
-  [{ label: 'Cancel' }, { label: '🖨 Print', class: 'primary', run: () => {
-    const v = sel.value;
-    let gs = groups.filter((g) => g.route);
-    if (v !== 'all' && !v.startsWith('c')) gs = gs.filter((g) => String(g.route.id) === v);
-    if (kind === 'drivers') schPrintDrivers(base, d, gs);
-    else {
-      let list = (v === 'all' || v.startsWith('c') ? groups : gs).flatMap((g) => g.list);
-      if (v.startsWith('c')) list = list.filter((x) => x.sc && x.sc.contractor_id === Number(v.slice(1)));
-      schPrintNotes(base, d, list);
-    }
-  } }]);
 }
 
 // Every printout is a full A4 page (210 x 297 mm, our own margins; the browser's date / title / address / page number are
@@ -518,7 +576,7 @@ async function schPrintNotes(base, d, list) {
       h('div', { class: 'pp-foot' }, h('span', {}, `${c.name || ''} · Delivery note`), h('span', {}, `Week ${w.week_no || ''} · EMIS ${v.school.emis}`))));
   }
   if (!pages.length) { toast('No schools to print', true); return; }
-  schPrint(pages, `Delivery notes ${w.label || w.week_start}`);
+  schPrint(pages, `PODs ${w.label || w.week_start}`);
 }
 
 function schDriverCols(base, d) {
@@ -543,7 +601,7 @@ function schPrintDrivers(base, d, groups) {
         h('td', { class: 'pp-small' }, other.map((l) => `${l.product} ${schQty(l)}`).join('; ')), h('td'), h('td'));
     });
     return h('section', { class: 'pp pp-land' },
-      ppPlain(`Driver list · ${g.route.name}`, date ? niceDate(date) : SCH_DAYS[g.route.weekday], [ppKv('Week', w.week_no || ''), ppKv('Drivers', g.route.driver || ''), ppKv('Schools', g.list.length)]),
+      ppPlain(`Delivery schedule · ${g.route.name}`, date ? niceDate(date) : SCH_DAYS[g.route.weekday], [ppKv('Week', w.week_no || ''), ppKv('Drivers', g.route.driver || ''), ppKv('Schools', g.list.length)]),
       h('div', { class: 'pp-grow pp-tablewrap' }, h('table', { class: 'pp-table pp-fill pp-fixed' },
         h('colgroup', {}, h('col', { style: 'width:10mm' }), h('col'), cols.map(() => h('col', { style: `width:${cols.length > 5 ? 16 : 18}mm` })), h('col', { style: 'width:28mm' }), h('col', { style: 'width:14mm' }), h('col', { style: 'width:36mm' })),
         h('thead', {}, h('tr', {}, h('th', { class: 'c' }, '#'), h('th', {}, 'School'), cols.map((x) => h('th', { class: 'r' }, x.label, h('div', { class: 'pp-unit' }, x.unit))),
@@ -554,7 +612,7 @@ function schPrintDrivers(base, d, groups) {
       h('div', { class: 'pp-foot' }, h('span', {}, g.route.map_url ? 'Route map: ' + g.route.map_url : ''), h('span', {}, 'Shaded = changed from the schedule (swap or shortage)')));
   });
   if (!pages.length) { toast('No routes to print', true); return; }
-  schPrint(pages, `Driver lists ${w.label || w.week_start}`);
+  schPrint(pages, `Driver delivery schedules ${w.label || w.week_start}`);
 }
 
 function schPrintPacking(base, d) {

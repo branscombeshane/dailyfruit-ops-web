@@ -312,6 +312,24 @@
   .winfo { display: grid; gap: 4px; }
   .wbtns { margin: 12px 0 4px; flex-wrap: wrap; }
   .wsec { margin-top: 14px; border-top: 1px solid var(--line); padding-top: 10px; }
+  /* Schools: the weekly steps */
+  .schsteps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin: 4px 0 14px; }
+  .schstep { display: flex; gap: 10px; align-items: flex-start; text-align: left; padding: 10px 12px; background: #fff; border: 1px solid var(--line); border-radius: 10px; white-space: normal; height: auto; }
+  .schstep > span:last-child { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .schstep.done { background: var(--green-soft); border-color: #cfe3cf; }
+  .stepnum { flex: none; display: inline-flex; width: 24px; height: 24px; border-radius: 50%; background: var(--brand); color: #fff; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; margin-right: 6px; }
+  .schstep .stepnum { margin-right: 0; }
+  .stepnum.done, .schstep.done .stepnum { background: var(--green); }
+  .panel > .head.sub { border-top: 1px dashed var(--line); background: transparent; }
+  input.schmoney { width: 96px; }
+  .schinv { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
+  .wtitle { font-weight: 700; margin-bottom: 8px; }
+  .schinvgrid { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; }
+  .schinvhead { display: flex; justify-content: space-between; border-bottom: 2px solid var(--ink, #222); padding-bottom: 3px; margin-bottom: 4px; }
+  .schinvno { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
+  table.compact td, table.compact th { padding: 3px 6px; font-size: 13px; }
+  .schh2 { font-size: 17px; margin: 22px 0 8px; }
+  @media (max-width: 760px) { .schsteps { grid-template-columns: 1fr 1fr; } .schinvgrid { grid-template-columns: 1fr; } }
   .wtitle { font-weight: 600; margin-bottom: 6px; }
   .locrow.click { cursor: pointer; }
   .locrow.click:hover { background: #fafbfa; }
