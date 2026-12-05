@@ -159,26 +159,35 @@ function schStepPrices(base, d, cats, wp, prevProds, prevWeek, s1, s2, head) {
     const cur = wp.get(c), pv = prev.get(c);
     const opts = base.products.filter((p) => p.category === c && (p.active || (cur && cur.product_id === p.id)));
     const sel = h('select', {}, h('option', { value: '' }, '– choose –'), opts.map((p) => h('option', { value: p.id, selected: cur && cur.product_id === p.id }, p.name)));
-    const cost = h('input', { type: 'number', step: '0.0001', min: 0, class: 'schmoney', value: cur && cur.cost != null ? Number(cur.cost) : '' });
+    const cost = h('input', { type: 'number', step: '0.01', min: 0, class: 'schmoney' });
     const price = h('input', { type: 'number', step: '0.01', min: 0, class: 'schmoney', value: cur && cur.price != null ? Number(cur.price) : '' });
     const qty = d.invLines.filter((l) => l.category === c).reduce((s, l) => s + Number(l.quantity), 0);
     const prod = () => base.product.get(Number(sel.value)) || {};
     const unitTxt = () => (prod().unit === 'each' ? 'each' : 'kg');
-    const margin = h('td', { class: 'num' }), week = h('td', { class: 'num hide-sm' }), unit = h('span', { class: 'muted small' });
-    const r = { c, sel, cost, price, qty, pv, margin, week, unit };
+    const bagKg = () => (prod().unit === 'kg' && Number(prod().bag_size) > 0 ? Number(prod().bag_size) : null);
+    // What to type for a week row x: the bag cost for bagged products (Ricky prices those per bag), else the cost per unit.
+    const typed = (x) => { if (!x) return ''; if (bagKg()) return x.bag_cost != null ? Number(x.bag_cost) : x.cost != null ? Math.round(Number(x.cost) * bagKg() * 100) / 100 : ''; return x.cost != null ? Number(x.cost) : ''; };
+    const margin = h('td', { class: 'num' }), week = h('td', { class: 'num hide-sm' }), unit = h('span', { class: 'muted small' }), perKg = h('div', { class: 'muted small' }), priceUnit = h('span', { class: 'muted small' });
+    const r = { c, sel, cost, price, qty, pv, margin, week, unit, bagKg, typed };
+    cost.value = cur && cur.product_id ? (sel.value = String(cur.product_id), typed(cur)) : '';
+    // Cost per unit (kg / each) from what was typed; 4 decimals like the table.
+    r.unitCost = () => { if (cost.value === '') return null; const v = Number(cost.value); return bagKg() ? Math.round(v / bagKg() * 10000) / 10000 : v; };
     r.calc = () => {
-      unit.textContent = ' per ' + unitTxt();
-      const cv = cost.value === '' ? null : Number(cost.value), pr = price.value === '' ? null : Number(price.value);
+      unit.textContent = bagKg() ? ` per ${schNum(bagKg())} kg bag` : ' per ' + unitTxt();
+      const cv = r.unitCost(), pr = price.value === '' ? null : Number(price.value);
+      priceUnit.textContent = ' per ' + unitTxt();
+      perKg.textContent = bagKg() && cv != null ? `= ${money(cv)} per kg` : '';
       r.sales = pr == null ? 0 : Math.round(qty * pr * 100) / 100; r.costAmt = cv == null ? null : Math.round(qty * cv * 100) / 100;
       if (cv == null || pr == null) margin.replaceChildren(h('span', { class: 'muted' }, cv == null ? 'no cost' : 'no price'));
       else margin.replaceChildren(h('span', { class: pr < cv ? 'warntext' : '' }, `${money(pr - cv)} · ${pr ? Math.round((pr - cv) / pr * 1000) / 10 : 0}%`));
       week.replaceChildren(...[qty && pr != null ? h('div', {}, money(r.sales)) : '–', qty && pr != null && cv != null ? h('div', { class: 'small muted' }, 'profit ' + money(r.sales - r.costAmt)) : null].filter(Boolean));
     };
     for (const el of [cost, price]) el.addEventListener('input', () => { r.calc(); sum(); });
-    sel.addEventListener('change', () => { const same = pv && Number(sel.value) === pv.product_id; cost.value = same && pv.cost != null ? Number(pv.cost) : ''; price.value = same && pv.price != null ? Number(pv.price) : ''; r.calc(); sum(); });
-    const pvTxt = pv ? `${pv.cost != null ? money(pv.cost) : '–'} → ${pv.price != null ? money(pv.price) : '–'}` + (pv.product_id !== (cur && cur.product_id) && base.product.get(pv.product_id) ? ` (${base.product.get(pv.product_id).name})` : '') : '–';
+    sel.addEventListener('change', () => { const same = pv && Number(sel.value) === pv.product_id; cost.value = same ? typed(pv) : ''; price.value = same && pv.price != null ? Number(pv.price) : ''; r.calc(); sum(); });
+    const pvBag = pv && pv.bag_cost != null ? ` (${money(pv.bag_cost)}/bag)` : '';
+    const pvTxt = pv ? `${pv.cost != null ? money(pv.cost) + pvBag : '–'} → ${pv.price != null ? money(pv.price) : '–'}` + (pv.product_id !== (cur && cur.product_id) && base.product.get(pv.product_id) ? ` (${base.product.get(pv.product_id).name})` : '') : '–';
     r.row = h('tr', {}, h('td', {}, h('b', {}, label)), h('td', {}, sel), h('td', { class: 'num' }, qty ? `${schNum(qty)} ${unitTxt() === 'each' ? '' : 'kg'}` : '–'),
-      h('td', { class: 'num muted hide-sm' }, pvTxt), h('td', {}, 'R ', cost, unit), h('td', {}, 'R ', price), margin, week);
+      h('td', { class: 'num muted hide-sm' }, pvTxt), h('td', {}, 'R ', cost, unit, perKg), h('td', {}, 'R ', price, priceUnit), margin, week);
     return r;
   });
   function sum() {
@@ -187,7 +196,7 @@ function schStepPrices(base, d, cats, wp, prevProds, prevWeek, s1, s2, head) {
     totals.pct.textContent = sales ? Math.round((sales - cost) / sales * 1000) / 10 + '%' : '–';
   }
   rows.forEach((r) => r.calc()); sum();
-  const copyPrev = (k) => { for (const r of rows) if (r.pv && r.pv[k] != null && (!r.sel.value || Number(r.sel.value) === r.pv.product_id)) { if (!r.sel.value) r.sel.value = r.pv.product_id; r[k === 'cost' ? 'cost' : 'price'].value = Number(r.pv[k]); r.calc(); } sum(); };
+  const copyPrev = (k) => { for (const r of rows) if (r.pv && r.pv[k] != null && (!r.sel.value || Number(r.sel.value) === r.pv.product_id)) { if (!r.sel.value) r.sel.value = r.pv.product_id; if (k === 'cost') r.cost.value = r.typed(r.pv); else r.price.value = Number(r.pv[k]); r.calc(); } sum(); };
   const save = async (btn, step) => {
     if (d.invoices.length && !confirm('Invoices for this week are already recorded in Sage. Change the products / prices anyway? (Re-do the invoices if the totals change.)')) return;
     const missing = rows.filter((r) => r.qty && (!r.sel.value || (step === 'costs' ? r.cost.value === '' : r.price.value === '')));
@@ -195,7 +204,8 @@ function schStepPrices(base, d, cats, wp, prevProds, prevWeek, s1, s2, head) {
     btn.disabled = true;
     try {
       const up = rows.filter((r) => r.sel.value).map((r) => ({ week_id: d.week.id, category: r.c, product_id: Number(r.sel.value),
-        price: r.price.value === '' ? null : Number(r.price.value), cost: r.cost.value === '' ? null : Number(r.cost.value) }));
+        price: r.price.value === '' ? null : Number(r.price.value), cost: r.unitCost(),
+        bag_cost: r.bagKg() && r.cost.value !== '' ? Number(r.cost.value) : null }));
       if (up.length) await q(sb.from('school_week_products').upsert(up, { onConflict: 'week_id,category' }));
       await schMark(d.week.id, step);
       toast(step === 'costs' ? 'Costs saved' : 'Selling prices saved'); renderTabKeepScroll();
@@ -214,7 +224,7 @@ function schStepPrices(base, d, cats, wp, prevProds, prevWeek, s1, s2, head) {
       h('span', { class: 'spacer' }),
       prevWeek ? h('button', { onclick: () => copyPrev('price') }, '↺ Last week\'s prices') : null,
       h('button', { class: s1.done && !s2.done ? 'primary' : '', onclick: (e) => save(e.target, 'prices') }, '2 · Save selling prices')),
-    h('div', { class: 'pad muted small', style: 'padding-top:0' }, 'Costs and prices are per kg (each for fruit), excl. VAT, and belong to this week only. Quantities are the department\'s schedule, rounded per school.'));
+    h('div', { class: 'pad muted small', style: 'padding-top:0' }, 'Costs: per bag for bagged veg (as Ricky sends them; the cost per kg is worked out from the bag size in Setup › Products), each for fruit. Selling prices per kg / each. Excl. VAT, this week only. Quantities are the department\'s schedule, rounded per school.'));
 }
 
 // Which Sage invoices this week needs: per contractor a goods invoice (if any goods) and a delivery invoice (if schools).
@@ -880,7 +890,7 @@ async function schProductsView(main, nav) {
   const catLabel = (c) => (SCH_CATS.find((x) => x[0] === c) || [c, 'Other (swaps)'])[1];
   schSet(main, nav, h('div', { class: 'toolbar' }, h('button', { class: 'primary', onclick: () => schEditProduct(null) }, '+ Product'),
     h('span', { class: 'muted' }, 'Costs and selling prices are set each week under This week (steps 1 and 2).')),
-  h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', {}, 'Product'), h('th', {}, 'Sage item'), h('th', {}, 'Unit'), h('th', { class: 'num' }, 'Bag'),
+  h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', {}, 'Product'), h('th', {}, 'Sage item'), h('th', {}, 'Unit'), h('th', { class: 'num' }, 'Bag size'),
     h('th', {}, 'Rounding'))),
   h('tbody', {}, base.products.map((p) => h('tr', { class: 'click', onclick: () => schEditProduct(p) }, h('td', {}, catLabel(p.category)),
     h('td', {}, p.name, p.is_default ? h('span', { class: 'badge green' }, 'default') : null, p.active ? null : h('span', { class: 'badge' }, 'inactive')),
@@ -896,11 +906,13 @@ function schEditProduct(p) {
     rounding: h('select', {}, [['nearest', 'to the nearest whole'], ['up', 'up (e.g. onions)']].map(([v, l]) => h('option', { value: v, selected: v === x.rounding }, l))),
     def: h('input', { type: 'checkbox', checked: !!x.is_default }), active: h('input', { type: 'checkbox', checked: x.active }) };
   dialog(p ? p.name : 'New product', h('div', { style: 'display:grid;gap:10px' }, h('div', { class: 'grid2' }, field('Item on the schedule', f.category), field('Name', f.name)),
-    field('Sage item (invoice description)', f.invoice_desc), h('div', { class: 'grid2' }, field('Unit', f.unit), field('Bag / pack size (blank = not bagged)', f.bag)),
+    field('Sage item (invoice description)', f.invoice_desc), h('div', { class: 'grid2' }, field('Unit', f.unit), field('Bag size in kg (blank = not bagged)', f.bag)),
+    h('div', { class: 'muted small' }, 'Green veg, yellow veg, carrots and onions: Ricky prices them per bag, so give the kg in a bag. Each week\'s cost is typed per bag and the cost per kg is worked out from this. Fruit is costed each (no bag size).'),
     field('Rounding per school', f.rounding),
     h('label', { class: 'muted' }, f.def, ' default for a new week'), h('label', { class: 'muted' }, f.active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!f.name.value.trim()) throw new Error('Name is required');
+    if (f.unit.value === 'kg' && ['green', 'yellow', 'carrots', 'onions'].includes(f.category.value) && !(Number(f.bag.value) > 0)) throw new Error('Give the bag size in kg: Ricky\'s cost is per bag.');
     const row = { category: f.category.value, name: f.name.value.trim(), invoice_desc: f.invoice_desc.value.trim() || null, unit: f.unit.value,
       bag_size: f.bag.value === '' ? null : Number(f.bag.value), rounding: f.rounding.value, is_default: f.def.checked, active: f.active.checked };
     if (row.is_default) await q(sb.from('school_products').update({ is_default: false }).eq('category', row.category).neq('id', x.id || 0));
