@@ -672,8 +672,9 @@ async function schPrintNotes(base, d, list) {
 
 function schDriverCols(base, d) {
   const wp = new Map(d.wprods.map((x) => [x.category, x]));
-  return SCH_CATS.map(([c]) => { const x = wp.get(c); const p = x && base.product.get(x.product_id); return p ? { c, p, label: p.name, unit: p.bag_size ? 'bags' : p.unit === 'each' ? 'each' : 'kg' } : null; })
-    .filter((x) => x && d.lines.some((l) => l.product_id === x.p.id));
+  // Always all five items (Shane, 5 Dec 2026): a week without fruit shows Fruit with 0s, so the drivers see it is on purpose.
+  return SCH_CATS.map(([c, label]) => { const x = wp.get(c); const p = x && base.product.get(x.product_id);
+    return p ? { c, id: p.id, label: p.name, unit: p.bag_size ? 'bags' : p.unit === 'each' ? 'each' : 'kg' } : { c, id: null, label, unit: c === 'fruit' ? 'each' : 'bags' }; });
 }
 const ppDate = (w) => `Week ${w.week_no || ''} · ${niceDate(w.week_start)} – ${niceDate(addDays(w.week_start, 4))}`;
 const ppPlain = (title, sub, right) => h('div', { class: 'pp-head pp-plain' }, h('div', {}, h('div', { class: 'pp-kicker' }, 'Daily Fruit · Schools'), h('div', { class: 'pp-title' }, title), sub ? h('div', { class: 'pp-sub' }, sub) : null),
@@ -685,20 +686,20 @@ function schPrintDrivers(base, d, groups) {
     const tot = new Map();
     const date = schDeliveryDate(w.week_start, g.route);
     const rows = g.list.map((v) => {
-      const other = v.lines.filter((l) => (l.changed && !cols.some((x) => x.p.id === l.product_id)) && Number(l.quantity) > 0);
+      const other = v.lines.filter((l) => (l.changed && !cols.some((x) => x.id === l.product_id)) && Number(l.quantity) > 0);
       return h('tr', {}, h('td', { class: 'c num-big' }, v.school.stop ?? ''), h('td', {}, h('b', {}, v.school.name), h('div', { class: 'pp-small' }, v.school.address || '')),
-        cols.map((x) => { const l = v.lines.find((y) => y.product_id === x.p.id); const n = l ? Number(l.bags != null ? l.bags : l.quantity) : 0;
-          tot.set(x.p.id, (tot.get(x.p.id) || 0) + n); return h('td', { class: 'r num-big' + (l && l.changed ? ' pp-changed' : '') }, l && n ? schNum(n) : '–'); }),
+        cols.map((x) => { const l = x.id != null ? v.lines.find((y) => y.product_id === x.id) : null; const n = l ? Number(l.bags != null ? l.bags : l.quantity) : 0;
+          tot.set(x.c, (tot.get(x.c) || 0) + n); return h('td', { class: 'r num-big' + (l && l.changed ? ' pp-changed' : '') }, schNum(n)); }),
         h('td', { class: 'pp-small' }, other.map((l) => `${l.product} ${schQty(l)}`).join('; ')), h('td'), h('td'));
     });
     return h('section', { class: 'pp pp-land' },
       ppPlain(`Delivery schedule · ${g.route.name}`, date ? niceDate(date) : SCH_DAYS[g.route.weekday], [ppKv('Week', w.week_no || ''), ppKv('Drivers', g.route.driver || ''), ppKv('Schools', g.list.length)]),
       h('div', { class: 'pp-grow pp-tablewrap' }, h('table', { class: 'pp-table pp-fill pp-fixed' },
-        h('colgroup', {}, h('col', { style: 'width:10mm' }), h('col'), cols.map(() => h('col', { style: `width:${cols.length > 5 ? 16 : 18}mm` })), h('col', { style: 'width:28mm' }), h('col', { style: 'width:14mm' }), h('col', { style: 'width:36mm' })),
+        h('colgroup', {}, h('col', { style: 'width:10mm' }), h('col'), cols.map(() => h('col', { style: `width:${18}mm` })), h('col', { style: 'width:28mm' }), h('col', { style: 'width:14mm' }), h('col', { style: 'width:36mm' })),
         h('thead', {}, h('tr', {}, h('th', { class: 'c' }, '#'), h('th', {}, 'School'), cols.map((x) => h('th', { class: 'r' }, x.label, h('div', { class: 'pp-unit' }, x.unit))),
           h('th', {}, 'Other'), h('th', {}, 'Time'), h('th', {}, 'Signature'))),
         h('tbody', {}, rows),
-        h('tfoot', {}, h('tr', {}, h('td'), h('td', {}, 'Total'), cols.map((x) => h('td', { class: 'r' }, schNum(tot.get(x.p.id) || 0))), h('td'), h('td'), h('td'))))),
+        h('tfoot', {}, h('tr', {}, h('td'), h('td', {}, 'Total'), cols.map((x) => h('td', { class: 'r' }, schNum(tot.get(x.c) || 0))), h('td'), h('td'), h('td'))))),
       h('div', { class: 'pp-sign2' }, ['Loaded by', 'Checked by', 'Driver'].map((k) => h('div', { class: 'pp-field' }, h('span', {}, k)))),
       h('div', { class: 'pp-foot' }, h('span', {}, g.route.map_url ? 'Route map: ' + g.route.map_url : ''), h('span', {}, 'Shaded = changed from the schedule (swap or shortage)')));
   });
