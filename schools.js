@@ -724,7 +724,20 @@ function schEditSchool(base, s) {
     if (!f.name.value.trim()) throw new Error('Name is required');
     await q(sb.from('schools').update({ name: f.name.value.trim(), address: f.address.value.trim() || null, map_url: f.map.value.trim() || null, phase: f.phase.value,
       learners: f.learners.value === '' ? null : Number(f.learners.value), route_id: f.route.value ? Number(f.route.value) : null,
-      stop: f.stop.value === '' ? null : Number(f.stop.value), contractor_id: Number(f.con.value), notes: f.notes.value.trim() || null, active: f.active.checked }).eq('id', s.id));
+      contractor_id: Number(f.con.value), notes: f.notes.value.trim() || null, active: f.active.checked }).eq('id', s.id));
+    // Put the school at the stop asked for on its route and number the route 1, 2, 3 … again (no two on one stop).
+    const rid = f.route.value ? Number(f.route.value) : null;
+    if (!rid) await q(sb.from('schools').update({ stop: null }).eq('id', s.id));
+    else {
+      const rest = base.schools.filter((x) => x.route_id === rid && x.id !== s.id).sort((a, b) => (a.stop ?? 999) - (b.stop ?? 999) || a.name.localeCompare(b.name));
+      const want = f.stop.value === '' ? rest.length + 1 : Math.max(1, Math.min(rest.length + 1, Math.round(Number(f.stop.value))));
+      rest.splice(want - 1, 0, { ...s, stop: -1 });
+      for (let i = 0; i < rest.length; i++) if (rest[i].id === s.id || rest[i].stop !== i + 1) await q(sb.from('schools').update({ stop: i + 1 }).eq('id', rest[i].id));
+      if (s.route_id && s.route_id !== rid) {
+        const old = base.schools.filter((x) => x.route_id === s.route_id && x.id !== s.id).sort((a, b) => (a.stop ?? 999) - (b.stop ?? 999) || a.name.localeCompare(b.name));
+        for (let i = 0; i < old.length; i++) if (old[i].stop !== i + 1) await q(sb.from('schools').update({ stop: i + 1 }).eq('id', old[i].id));
+      }
+    }
     toast('Saved'); renderTabKeepScroll();
   } }]);
 }
@@ -747,24 +760,49 @@ function schEditRoute(base, r) {
   const schools = r ? base.schools.filter((s) => s.route_id === r.id).sort((a, b) => (a.stop ?? 999) - (b.stop ?? 999)) : [];
   const routeSel = (cur) => h('select', {}, h('option', { value: '' }, '– no route –'),
     base.routes.map((o) => h('option', { value: o.id, selected: o.id === cur }, o.id === (r && r.id) ? `${o.name} (this route)` : `→ ${o.name} (${SCH_DAYS[o.weekday]})`)));
+  // Stops are kept in display order and always numbered 1, 2, 3 … (no two schools on one number). Typing a number
+  // moves that school to that place; ▲▼ move it one place. Schools being moved to another route are not numbered.
   const stops = [];
   const tbody = h('tbody');
+  const staying = (x) => x.sel.value === String(r && r.id);
+  const draw = () => {
+    let n = 0;
+    for (const x of stops) {
+      const on = staying(x);
+      x.inp.disabled = !on; x.inp.value = on ? ++n : '';
+      x.tr.classList.toggle('warnrow', !on);
+    }
+    tbody.replaceChildren(...stops.map((x) => x.tr));
+  };
+  const moveTo = (x, pos) => {
+    const list = stops.filter(staying);
+    pos = Math.max(1, Math.min(list.length, Math.round(pos) || 1));
+    const target = list.filter((y) => y !== x)[pos - 1];
+    stops.splice(stops.indexOf(x), 1);
+    stops.splice(target ? stops.indexOf(target) : stops.length, 0, x);
+    draw();
+  };
   const addRow = (s, isNew) => {
-    const x = { s, isNew, inp: h('input', { type: 'number', min: 1, value: isNew ? '' : (s.stop ?? ''), style: 'width:64px' }), sel: routeSel(r ? r.id : null) };
-    const tr = h('tr', {}, h('td', {}, x.inp), h('td', {}, s.name, isNew ? h('span', { class: 'badge manual' }, 'moving here from ' + ((base.route.get(s.route_id) || {}).name || 'no route')) : null,
-      h('div', { class: 'small muted' }, s.address || '')), h('td', {}, x.sel));
-    x.sel.addEventListener('change', () => tr.classList.toggle('warnrow', x.sel.value !== String(r.id)));
-    stops.push(x); tbody.append(tr);
+    const x = { s, isNew, inp: h('input', { type: 'number', min: 1, style: 'width:64px' }), sel: routeSel(r ? r.id : null) };
+    const step = (dir) => { const list = stops.filter(staying); const i = list.indexOf(x); if (i >= 0) moveTo(x, i + 1 + dir); };
+    x.inp.addEventListener('change', () => moveTo(x, Number(x.inp.value)));
+    x.inp.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); x.inp.blur(); } });
+    x.tr = h('tr', {}, h('td', { style: 'white-space:nowrap' }, x.inp, ' ', h('button', { class: 'mini', title: 'Up', onclick: () => step(-1) }, '▲'), h('button', { class: 'mini', title: 'Down', onclick: () => step(1) }, '▼')),
+      h('td', {}, s.name, isNew ? h('span', { class: 'badge manual' }, 'moving here from ' + ((base.route.get(s.route_id) || {}).name || 'no route')) : null,
+        h('div', { class: 'small muted' }, s.address || '')), h('td', {}, x.sel));
+    x.sel.addEventListener('change', draw);
+    stops.push(x);
   };
   schools.forEach((s) => addRow(s, false));
+  draw();
   const others = r ? base.schools.filter((s) => s.active && s.route_id !== r.id).sort((a, b) => a.name.localeCompare(b.name)) : [];
   const addSel = h('select', {}, h('option', { value: '' }, '+ Move a school onto this route…'),
     others.map((s) => h('option', { value: s.id }, `${s.name} (${(base.route.get(s.route_id) || {}).name || 'no route'})`)));
-  addSel.addEventListener('change', () => { const s = base.school.get(Number(addSel.value)); if (s) { addRow(s, true); addSel.querySelector(`option[value="${s.id}"]`).remove(); } addSel.value = ''; });
+  addSel.addEventListener('change', () => { const s = base.school.get(Number(addSel.value)); if (s) { addRow(s, true); draw(); addSel.querySelector(`option[value="${s.id}"]`).remove(); } addSel.value = ''; });
   const dlg = dialog(r ? r.name : 'New route', h('div', { style: 'display:grid;gap:10px' }, field('Name', f.name), h('div', { class: 'grid2' }, field('Delivery day', f.day), field('Driver(s)', f.driver)),
     field('Map link (whole route)', f.map), h('label', { class: 'muted' }, f.active, ' active'),
     r ? h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Stops'),
-      h('p', { class: 'muted small', style: 'margin:0 0 6px' }, 'Change a stop number to change the order. To move a school to another route, pick that route next to it; it goes to the end of that route\'s stops. Moving a school changes it for every week from now on.'),
+      h('p', { class: 'muted small', style: 'margin:0 0 6px' }, 'Type a stop number (or use ▲▼) to put a school in that place; the others move up or down. To move a school to another route, pick that route next to it; it goes to the end of that route\'s stops. Moving a school changes it for every week from now on.'),
       h('div', { class: 'xscroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Stop'), h('th', {}, 'School'), h('th', {}, 'Route'))), tbody)), h('div', { style: 'margin-top:8px' }, addSel))
       : h('p', { class: 'muted' }, 'Save the route first, then add its schools.')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
@@ -774,14 +812,20 @@ function schEditRoute(base, r) {
     const lastStop = new Map();
     const nextStop = (rid) => { if (!lastStop.has(rid)) lastStop.set(rid, Math.max(0, ...base.schools.filter((s) => s.route_id === rid && s.stop != null).map((s) => s.stop))); lastStop.set(rid, lastStop.get(rid) + 1); return lastStop.get(rid); };
     // Stops staying on (or moving onto) this route first, so new schools without a number go after them.
-    for (const x of stops.filter((y) => y.sel.value === String(r.id))) {
-      let v = x.inp.value === '' ? null : Number(x.inp.value);
-      if (v == null && x.isNew) v = nextStop(r.id);
-      if (x.isNew || v !== x.s.stop) await q(sb.from('schools').update({ route_id: r.id, stop: v }).eq('id', x.s.id));
+    let pos = 0;
+    for (const x of stops.filter(staying)) {
+      pos++;
+      if (x.isNew || pos !== x.s.stop) await q(sb.from('schools').update({ route_id: r.id, stop: pos }).eq('id', x.s.id));
     }
     for (const x of stops.filter((y) => y.sel.value !== String(r.id))) {
       const to = x.sel.value ? Number(x.sel.value) : null;
       await q(sb.from('schools').update({ route_id: to, stop: to ? nextStop(to) : null }).eq('id', x.s.id));
+    }
+    // Schools moved onto this route left a gap on their old route: number those routes 1, 2, 3 … again.
+    const movedIn = stops.filter((y) => y.isNew && staying(y));
+    for (const rid of new Set(movedIn.map((y) => y.s.route_id).filter(Boolean))) {
+      const left = base.schools.filter((x) => x.route_id === rid && !movedIn.some((y) => y.s.id === x.id)).sort((a, b) => (a.stop ?? 999) - (b.stop ?? 999) || a.name.localeCompare(b.name));
+      for (let i = 0; i < left.length; i++) if (left[i].stop !== i + 1) await q(sb.from('schools').update({ stop: i + 1 }).eq('id', left[i].id));
     }
     toast('Saved'); renderTabKeepScroll();
   } }]);
