@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-08.4';
+const APP_VERSION = '2026-12-08.5';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1431,12 +1431,23 @@ function editAccount(company, a, contacts, after) {
   const split = h('select', {}, h('option', { value: 'one', selected: !a.invoice_per_location }, 'One invoice a month, each location as line items'),
     h('option', { value: 'per', selected: !!a.invoice_per_location }, 'One invoice per location'));
   const active = h('input', { type: 'checkbox', checked: a.active });
+  // Delete (admins, Shane 8 Dec 2026): only a client with no locations at all, so no order or delivery history is lost.
+  const del = a.id && isAdmin() ? [{ label: 'Delete client', class: 'danger', run: async () => {
+    const locs = await q(sb.from('locations').select('id,name,active').eq('account_id', a.id));
+    if (locs.length) {
+      throw new Error(`${a.name} still has ${locs.length} location${locs.length === 1 ? '' : 's'} (${locs.map((l) => l.name).slice(0, 3).join(', ')}${locs.length > 3 ? '…' : ''}). `
+        + 'Move them to another client (Edit location) first, or untick "active" to hide this client instead.');
+    }
+    if (!confirm(`Delete the client "${a.name}"? This cannot be undone.`)) return false;
+    await q(sb.from('accounts').delete().eq('id', a.id));
+    toast('Client deleted'); await after();
+  } }] : [];
   dialog(a.id ? 'Edit client' : 'New client', h('div', { style: 'display:grid;gap:10px' },
     h('div', { class: 'muted small' }, `A client of ${company.name} gets their own invoices and statement.`),
     h('div', { class: 'grid2' }, field('Client name (on the invoice and statement)', name), field('Contact number', phone)),
     h('div', { class: 'grid2' }, field('Invoices and statements e-mailed to', email), field('Reference on the invoice', ref)),
     field('Invoices', split), h('label', { class: 'muted' }, active, ' active')),
-  [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
+  [...del, { label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim()) throw new Error('Give the client a name');
     const row = { name: name.value.trim(), invoice_email: checkInvoiceEmails(email.value), phone: phone.value.trim() || null, reference: ref.value.trim() || null,
       invoice_per_location: split.value === 'per', active: active.checked };
