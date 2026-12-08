@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-08.1';
+const APP_VERSION = '2026-12-08.2';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -793,7 +793,7 @@ function editDelivery(r, truckLabel) {
 
 async function productOptions(selectedId) {
   const products = await q(sb.from('products').select('id,name,price').eq('branch_id', state.branchId).eq('active', true).order('name'));
-  return h('select', { required: true }, h('option', { value: '' }, '— choose —'),
+  return h('select', { required: true }, h('option', { value: '', disabled: true, hidden: true, selected: !products.some((p) => p.id === selectedId) }, '— choose —'),
     products.map((p) => h('option', { value: p.id, selected: p.id === selectedId }, `${p.name} (${money(p.price)})`)));
 }
 function lineFields(r) {
@@ -1260,7 +1260,7 @@ function closeDaysDialog(scope, after, startDay) {
   let products = null;
   const addProduct = async () => {
     products = products || await q(sb.from('products').select('id,name,price').eq('branch_id', state.branchId).eq('active', true).order('name'));
-    const prod = h('select', {}, h('option', { value: '' }, '— choose —'), products.map((p) => h('option', { value: p.id }, `${p.name} (${money(p.price)})`)));
+    const prod = h('select', {}, h('option', { value: '', disabled: true, hidden: true, selected: true }, '— choose —'), products.map((p) => h('option', { value: p.id }, `${p.name} (${money(p.price)})`)));
     const qty = h('input', { type: 'number', min: 1, value: 1, class: 'qty' });
     const loc = manyLocs ? h('select', {}, scope.locIds.map((id) => h('option', { value: id }, locName(id) || 'Location ' + id))) : null;
     addBox.replaceChildren(h('div', { class: 'dayrow addrow' }, field('Product', prod), loc ? field('Location', loc) : null, field('Quantity', qty),
@@ -1397,10 +1397,10 @@ function editLocation(company, l, accounts, contacts, after) {
   const name = h('input', { value: l.name }), a1 = h('input', { value: l.address_line1 }), a2 = h('input', { value: l.address_line2 || '' });
   const city = h('input', { value: l.city || '' }), pc = h('input', { value: l.postcode || '' }), notes = h('textarea', { rows: 2 }, l.delivery_notes || '');
   const accs = accounts.filter((a) => a.active || a.id === l.account_id);
-  const acc = h('select', {}, accs.length === 1 ? null : h('option', { value: '' }, '— choose —'),
+  const acc = h('select', {}, accs.length === 1 ? null : h('option', { value: '', disabled: true, hidden: true, selected: !accs.some((a) => a.id === l.account_id) }, '— choose —'),
     accs.map((a) => h('option', { value: a.id, selected: a.id === l.account_id || accs.length === 1 }, a.name)));
   const active = h('input', { type: 'checkbox', checked: l.active });
-  dialog(l.id ? 'Edit location' : 'New location', h('div', { style: 'display:grid;gap:10px' }, field('Name (e.g. "Building A")', name),
+  dialog(l.id ? 'Edit location' : 'New location', h('div', { style: 'display:grid;gap:10px' }, field('Name (e.g. "Building A" or the name of the receiver)', name),
     company.billing_line1 ? h('div', {}, h('button', { type: 'button', onclick: () => {
       a1.value = company.billing_line1 || ''; a2.value = company.billing_line2 || ''; city.value = company.billing_city || ''; pc.value = company.billing_postcode || '';
     } }, 'Same as the company address'), h('span', { class: 'muted small' }, ' ' + [company.billing_line1, company.billing_city].filter(Boolean).join(', '))) : null,

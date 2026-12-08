@@ -1026,7 +1026,7 @@ async function schImportPreview(base, sch, out) {
   const norm = (s) => schCleanName(s).toLowerCase().replace(/[^a-z0-9]/g, '');
   let con = base.contractors.find((c) => norm(c.name) === norm(sch.contractor))
     || base.contractors.find((c) => norm(sch.contractor).startsWith(norm(c.short_name || c.name)) || norm(c.name).startsWith(norm(sch.contractor).slice(0, 10)));
-  const conSel = h('select', {}, h('option', { value: '' }, '– choose –'), base.contractors.map((c) => h('option', { value: c.id, selected: con && c.id === con.id }, c.name)),
+  const conSel = h('select', {}, h('option', { value: '', disabled: true, hidden: true, selected: !con }, '– choose –'), base.contractors.map((c) => h('option', { value: c.id, selected: con && c.id === con.id }, c.name)),
     h('option', { value: 'new' }, `+ Add "${sch.contractor}" as a new contractor`));
   const weeks = new Map();
   for (const r of sch.rows) {
