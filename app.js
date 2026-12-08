@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-08.5';
+const APP_VERSION = '2026-12-08.6';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1467,6 +1467,12 @@ async function editLocation(company, l, accounts, contacts, after) {
   const acc = h('select', {}, accs.length === 1 ? null : h('option', { value: '', disabled: true, hidden: true, selected: !accs.some((a) => a.id === l.account_id) }, '— choose —'),
     accs.map((a) => h('option', { value: a.id, selected: a.id === l.account_id || accs.length === 1 }, a.name)));
   const active = h('input', { type: 'checkbox', checked: l.active });
+  // Delete (admins, Shane 8 Dec 2026): the database refuses a location with history (deliveries today or earlier, invoiced).
+  const del = l.id && isAdmin() ? [{ label: 'Delete location', class: 'danger', run: async () => {
+    if (!confirm(`Delete the location "${l.name}"? Its order and future deliveries are removed too. This cannot be undone.`)) return false;
+    await q(sb.rpc('delete_location', { p_id: l.id }));
+    toast('Location deleted'); await after();
+  } }] : [];
   dialog(l.id ? 'Edit location' : 'New location', h('div', { style: 'display:grid;gap:10px' }, field('Name (e.g. "Building A" or the name of the receiver)', name),
     company.billing_line1 ? h('div', {}, h('button', { type: 'button', onclick: () => {
       a1.value = company.billing_line1 || ''; a2.value = company.billing_line2 || ''; city.value = company.billing_city || ''; pc.value = company.billing_postcode || '';
@@ -1474,7 +1480,7 @@ async function editLocation(company, l, accounts, contacts, after) {
     field('Address', a1), field('Address line 2', a2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
     field('Client (invoiced for this location)', acc),
     field('Delivery notes', notes), l.id ? h('label', { class: 'muted' }, active, ' active') : null, ...(os ? os.nodes : [])),
-  [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
+  [...del, { label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim() || !a1.value.trim()) throw new Error('Name and address are required');
     if (!acc.value) throw new Error('Choose the client this location belongs to');
     const lines = os ? os.read() : null;
