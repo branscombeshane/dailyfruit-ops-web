@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-05.14';
+const APP_VERSION = '2026-12-08.1';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1050,7 +1050,6 @@ function showCompany(k, box, o) {
       c.active ? null : ['Status', 'inactive']]),
     h('div', { class: 'btns wbtns' },
       h('button', { class: 'primary', onclick: () => editCompany(c, redo(win, 'co')) }, 'Edit company'),
-      live.length ? h('button', { onclick: () => closeDaysDialog(dayScope(simple ? { location: live[0], locIds: [live[0].id], label: c.name } : { locIds: live.map((l) => l.id), label: `all of ${c.name}` }), redo(win, 'co')) }, '📅 Edit a day') : null,
       h('button', { onclick: () => editAccount(c, null, contacts, redo(win, 'co')) }, '+ Client')),
     changedList(k.closed, win, 'co'));
   };
@@ -1067,7 +1066,6 @@ function showCompany(k, box, o) {
       a.active ? null : ['Status', 'inactive']]),
     h('div', { class: 'btns wbtns' },
       h('button', { class: 'primary', onclick: () => editAccount(c, a, contacts, redo(win, 'acc', a.id)) }, 'Edit client'),
-      mine.length ? h('button', { onclick: () => closeDaysDialog(dayScope({ account: a, locIds: mine.map((l) => l.id), label: `${a.name}'s ${mine.length === 1 ? 'location' : mine.length + ' locations'} (${c.name})` }), redo(win, 'acc', a.id)) }, '📅 Edit a day') : null,
       h('button', { onclick: () => editLocation(c, { account_id: a.id, name: '', address_line1: '' }, accs, contacts, redo(win, 'acc', a.id)) }, '+ Location')),
     h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, `Locations (${mine.length})`),
       mine.length ? mine.map((l) => h('div', { class: 'locrow click', onclick: () => { win.close(); openLoc(l); } },
