@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-08.2';
+const APP_VERSION = '2026-12-08.3';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -802,8 +802,9 @@ function lineFields(r) {
   const daysBox = h('div', { class: 'days' }, days.map((c, i) => h('label', {}, c, WEEKDAYS[i][1])));
   const start = h('input', { type: 'date', value: r ? r.start_date : addDays(isoToday(), 1) });
   const end = h('input', { type: 'date', value: r && r.end_date && r.frequency !== 'once' ? r.end_date : '' });
-  const daysField = field('Days', daysBox), endField = field('Until (leave empty for ongoing)', end);
-  const sync = () => { const once = freq.value === 'once'; daysField.style.display = once ? 'none' : ''; endField.style.display = once ? 'none' : ''; };
+  const daysField = field('Days', daysBox), endField = field('Until (leave empty for ongoing)', end), startField = field('From', start);
+  const sync = () => { const once = freq.value === 'once'; daysField.style.display = once ? 'none' : ''; endField.style.display = once ? 'none' : '';
+    startField.firstChild.textContent = once ? 'Delivery date' : 'From'; };
   freq.addEventListener('change', sync); sync();
   const read = () => {
     const f = freq.value, weekdays = days.filter((c) => c.checked).map((c) => Number(c.value));
@@ -812,7 +813,38 @@ function lineFields(r) {
     if (f !== 'once' && end.value && end.value < start.value) throw new Error('"Until" is before the start date');
     return { frequency: f, weekdays: f === 'once' ? [] : weekdays, start_date: start.value, end_date: f === 'once' ? start.value : (end.value || null) };
   };
-  return { nodes: [field('How often', freq), daysField, h('div', { class: 'grid2' }, field(r && r.frequency === 'once' ? 'Delivery date' : 'From', start), endField)], read };
+  return { nodes: [field('How often', freq), daysField, h('div', { class: 'grid2' }, startField, endField)], read };
+}
+
+// The order for a NEW location, in the same window (Shane, 8 Dec 2026): one or more products with a quantity, delivered on the
+// same schedule. read() returns the order lines (null when no product was chosen); save() writes the order + its lines.
+async function orderSetup() {
+  const products = await q(sb.from('products').select('id,name,price').eq('branch_id', state.branchId).eq('active', true).order('name'));
+  const rows = h('div', { style: 'display:grid;gap:8px' }), list = [];
+  const add = () => {
+    const p = h('select', {}, h('option', { value: '', disabled: true, hidden: true, selected: true }, '— choose —'),
+      products.map((x) => h('option', { value: x.id }, `${x.name} (${money(x.price)})`)));
+    const qn = h('input', { type: 'number', min: 1, value: 1 });
+    const r = { p, qn };
+    r.row = h('div', { class: 'gridpq' }, field('Product', p), field('Quantity', qn),
+      h('button', { type: 'button', class: 'linkbtn', title: 'Remove this product', onclick: () => { list.splice(list.indexOf(r), 1); r.row.remove(); } }, 'Remove'));
+    list.push(r); rows.append(r.row);
+  };
+  add();
+  const lf = lineFields({ frequency: 'weekly', weekdays: [], start_date: addDays(isoToday(), 1) });
+  const nodes = [h('div', { class: 'formsec' }, h('span', { class: 'kind k-or' }, 'Order'), 'what we deliver here and when'), rows,
+    h('div', {}, h('button', { type: 'button', onclick: add }, '+ Another product')), ...lf.nodes];
+  const read = () => {
+    const chosen = list.filter((r) => r.p.value);
+    if (!chosen.length) return null;
+    const line = lf.read();
+    return chosen.map((r) => ({ product_id: Number(r.p.value), quantity: Math.max(1, Number(r.qn.value) || 1), ...line }));
+  };
+  const save = async (branchId, locationId, lines) => {
+    const order = await q(sb.from('orders').insert({ branch_id: branchId, location_id: locationId }).select('id').single());
+    await q(sb.from('order_lines').insert(lines.map((x) => ({ ...x, branch_id: branchId, order_id: order.id }))));
+  };
+  return { nodes, read, save };
 }
 
 async function newLine(location, reload) {
@@ -835,7 +867,7 @@ async function newLine(location, reload) {
   const lf = lineFields(null);
   dialog('New order line', h('div', { style: 'display:grid;gap:10px' },
     location ? h('div', {}, 'For ', h('b', {}, location.label)) : [field('Customer location', search), results],
-    h('div', { class: 'grid2' }, field('Product', product), field('Quantity', qty)), ...lf.nodes),
+    h('div', { class: 'gridpq' }, field('Product', product), field('Quantity', qty)), ...lf.nodes),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     const locationId = location ? location.id : Number(results.value);
     if (!locationId) throw new Error('Choose the customer location');
@@ -867,7 +899,7 @@ async function editLine(r, reload) {
     toast('Saved: future deliveries updated'); await reload();
   } });
   dialog(`${r.company_name} — ${r.location_name}`, h('div', { style: 'display:grid;gap:10px' },
-    h('div', { class: 'grid2' }, field('Product', product), field('Quantity', qty)), ...lf.nodes,
+    h('div', { class: 'gridpq' }, field('Product', product), field('Quantity', qty)), ...lf.nodes,
     h('div', { class: 'muted' }, 'Saving updates deliveries from tomorrow on. Days changed by hand on the schedule are kept.')), actions);
 }
 
@@ -1306,7 +1338,9 @@ function closeDaysDialog(scope, after, startDay) {
 }
 
 // New customer in one go: the company, its client (by default named after the company) and its first location.
-function newCustomer(after) {
+async function newCustomer(after) {
+  let os;
+  try { os = await orderSetup(); } catch (err) { fail(err); return; }
   const name = h('input', { required: true });
   const vatNo = h('input', { placeholder: 'empty if none' });
   const accName = h('input', { placeholder: 'empty = the company name' }), email = h('input', { type: 'email' });
@@ -1325,12 +1359,15 @@ function newCustomer(after) {
     h('div', { class: 'grid2' }, field('Client name (on the invoices)', accName), field('E-mail for invoices and statements', email)),
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-lo' }, 'Location'), 'where we deliver'),
     field('Location name', locName), h('label', {}, same, ' Deliver to the company address'), otherAddr,
+    ...os.nodes,
     h('div', { class: 'muted small' }, 'More locations or separately invoiced clients can be added afterwards.')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     const n = name.value.trim();
     if (!n) throw new Error('Company name is required');
     if (!b1.value.trim()) throw new Error('The company address is required (it goes on the invoices)');
     if (!same.checked && !a1.value.trim()) throw new Error('Type the delivery address, or tick "Deliver to the company address"');
+    const lines = os.read();
+    if (!lines && !confirm('No order yet (no product chosen). Save the customer without an order?')) return false;
     const t = (x) => x.value.trim() || null;
     const addr = same.checked ? { address_line1: b1.value.trim(), address_line2: t(b2), city: t(bcity), postcode: t(bpc) }
       : { address_line1: a1.value.trim(), address_line2: t(a2), city: t(city), postcode: t(pc) };
@@ -1340,8 +1377,12 @@ function newCustomer(after) {
       billing_line1: b1.value.trim(), billing_line2: t(b2), billing_city: t(bcity), billing_postcode: t(bpc) }).select('*').single());
     const acc = await q(sb.from('accounts').insert({ branch_id: bid, company_id: co.id, name: accName.value.trim() || n,
       invoice_email: email.value.trim() || null }).select('id').single());
-    await q(sb.from('locations').insert({ branch_id: bid, company_id: co.id, account_id: acc.id, name: locName.value.trim() || n, ...addr }));
-    toast('Customer saved: add their order on the location'); await after(co.id);
+    const loc = await q(sb.from('locations').insert({ branch_id: bid, company_id: co.id, account_id: acc.id, name: locName.value.trim() || n, ...addr }).select('id').single());
+    if (lines) {
+      try { await os.save(bid, loc.id, lines); }
+      catch (err) { await after(co.id); throw new Error('The customer was saved, but not the order: ' + (err.message || err) + ' - add it with "+ Order line" on the location.'); }
+    }
+    toast(lines ? 'Customer and order saved: deliveries scheduled' : 'Customer saved: add their order on the location'); await after(co.id);
   } }]);
 }
 
@@ -1392,8 +1433,10 @@ function editAccount(company, a, contacts, after) {
   } }]);
 }
 
-function editLocation(company, l, accounts, contacts, after) {
+async function editLocation(company, l, accounts, contacts, after) {
   l = { name: '', address_line1: '', active: true, ...(l || {}) };
+  let os = null;
+  if (!l.id) try { os = await orderSetup(); } catch (err) { fail(err); return; }
   const name = h('input', { value: l.name }), a1 = h('input', { value: l.address_line1 }), a2 = h('input', { value: l.address_line2 || '' });
   const city = h('input', { value: l.city || '' }), pc = h('input', { value: l.postcode || '' }), notes = h('textarea', { rows: 2 }, l.delivery_notes || '');
   const accs = accounts.filter((a) => a.active || a.id === l.account_id);
@@ -1406,16 +1449,22 @@ function editLocation(company, l, accounts, contacts, after) {
     } }, 'Same as the company address'), h('span', { class: 'muted small' }, ' ' + [company.billing_line1, company.billing_city].filter(Boolean).join(', '))) : null,
     field('Address', a1), field('Address line 2', a2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
     field('Client (invoiced for this location)', acc),
-    field('Delivery notes', notes), h('label', { class: 'muted' }, active, ' active')),
+    field('Delivery notes', notes), l.id ? h('label', { class: 'muted' }, active, ' active') : null, ...(os ? os.nodes : [])),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim() || !a1.value.trim()) throw new Error('Name and address are required');
     if (!acc.value) throw new Error('Choose the client this location belongs to');
+    const lines = os ? os.read() : null;
+    if (os && !lines && !confirm('No order for this location yet (no product chosen). Save the location without an order?')) return false;
     const row = { name: name.value.trim(), address_line1: a1.value.trim(), address_line2: a2.value.trim() || null, city: city.value.trim() || null,
       postcode: pc.value.trim() || null, delivery_notes: notes.value.trim() || null, account_id: Number(acc.value),
       active: active.checked };
-    if (l.id) await q(sb.from('locations').update(row).eq('id', l.id));
-    else await q(sb.from('locations').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
-    toast('Saved'); await after();
+    if (l.id) { await q(sb.from('locations').update(row).eq('id', l.id)); toast('Saved'); await after(); return; }
+    const loc = await q(sb.from('locations').insert({ ...row, branch_id: company.branch_id, company_id: company.id }).select('id').single());
+    if (lines) {
+      try { await os.save(company.branch_id, loc.id, lines); }
+      catch (err) { await after(); throw new Error('The location was saved, but not its order: ' + (err.message || err) + ' - add it with "+ Order line" on the location.'); }
+    }
+    toast(lines ? 'Location and order saved: deliveries scheduled' : 'Location saved'); await after();
   } }]);
 }
 

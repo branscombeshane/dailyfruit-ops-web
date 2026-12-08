@@ -72,7 +72,9 @@
   form.stack { display: grid; gap: 10px; }
   form.stack label, .field { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
   form.stack label > *, .field > * { font-size: 14px; color: var(--ink); }
-  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; }
+  .gridpq { display: grid; grid-template-columns: minmax(0, 1fr) 110px auto; gap: 10px; align-items: end; }
+  .field > select, .field > input:not([type=checkbox]):not([type=radio]), .field > textarea { min-width: 0; max-width: 100%; box-sizing: border-box; }
   .days { display: flex; gap: 6px; flex-wrap: wrap; }
   .days label { display: flex; gap: 4px; align-items: center; font-size: 13px; color: var(--ink); }
   dialog { border: none; border-radius: var(--radius); padding: 0; width: min(560px, 94vw); box-shadow: 0 10px 40px rgba(0,0,0,.25); }
@@ -263,6 +265,7 @@
   .kind { display: inline-block; font-size: 10px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; padding: 1px 6px; border-radius: 4px; margin-right: 7px; vertical-align: 2px; }
   .kind.k-co { background: #1d2420; color: #fff; }
   .kind.k-cl { background: var(--brand); color: #fff; }
+  .kind.k-or { background: #eef2ff; color: #3b4a9c; border: 1px solid #d5dcf5; }
   .kind.k-lo { background: var(--green-soft); color: var(--green); border: 1px solid #cfe3cf; }
   .co-panel { border-left: 4px solid #1d2420; }
   .client { border-left: 4px solid var(--brand); }
