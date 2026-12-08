@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-08.6';
+const APP_VERSION = '2026-12-08.7';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1033,7 +1033,12 @@ function showCompany(k, box, o) {
   const orphans = live.filter((l) => !accs.some((a) => a.id === l.account_id));
   const simple = liveAccs.length <= 1 && accs.length <= 1 && live.length <= 1 && locations.length <= 1 && !orphans.length;
   const addrOf = (l) => [l.address_line1, l.address_line2, l.city].filter(Boolean).join(', ');
-  const totalInv = liveAccs.reduce((s2, a) => { const n = live.filter((l) => l.account_id === a.id).length; return s2 + (n ? (a.invoice_per_location ? n : 1) : 0); }, 0);
+  // Invoices a month for a client (Shane, 8 Dec 2026): one for the locations that are lines on it + one per own-invoice location.
+  const invSplit = (a) => { const mine = live.filter((l) => l.account_id === a.id); const own = mine.filter((l) => l.own_invoice), shared = mine.filter((l) => !l.own_invoice);
+    return { mine, own, shared, n: own.length + (shared.length ? 1 : 0) }; };
+  const invText = (a) => { const v = invSplit(a); if (!v.mine.length) return 'no locations';
+    return `${v.n} invoice${v.n === 1 ? '' : 's'} a month` + (v.shared.length > 1 ? `, ${v.shared.length} locations on one` : '') + (v.own.length && v.shared.length ? ` + ${v.own.length} own` : ''); };
+  const totalInv = liveAccs.reduce((s2, a) => s2 + invSplit(a).n, 0);
   // After a change made from a window: reload, then open the same window again with fresh data.
   const redo = (win, kind, id) => async () => { if (win) win.close(); state.reopen = { co: c.id, kind, id }; await reload(); };
   const dayStrip = (r) => h('div', { class: 'wk' }, WEEKDAYS.map(([d, lab]) => {
@@ -1095,7 +1100,7 @@ function showCompany(k, box, o) {
       ['Invoices and statements to', a.invoice_email || h('span', { class: 'warntext' }, 'no e-mail yet')],
       ['Contact number', a.phone || '—'],
       a.reference ? ['Reference on the invoice', a.reference] : null,
-      ['Invoices', mine.length > 1 ? (a.invoice_per_location ? `${mine.length} a month, one per location` : `1 a month, ${mine.length} locations as line items`) : mine.length ? '1 a month' : 'none (no locations yet)'],
+      ['Invoices', mine.length ? invText(a) : 'none (no locations yet)'],
       a.active ? null : ['Status', 'inactive']]),
     h('div', { class: 'btns wbtns' },
       h('button', { class: 'primary', onclick: () => editAccount(c, a, contacts, redo(win, 'acc', a.id)) }, 'Edit client'),
@@ -1113,7 +1118,7 @@ function showCompany(k, box, o) {
     const ls = linesAt(l.id), running = ls.filter((r) => r.is_current), ended = ls.filter((r) => !r.is_current);
     const acc = accs.find((a) => a.id === l.account_id);
     put(body, info([
-      ['Delivers to', addrOf(l) || '—'], ['Client (invoiced)', acc ? acc.name : h('span', { class: 'warntext' }, 'none yet: Edit location')],
+      ['Delivers to', addrOf(l) || '—'], ['Client (invoiced)', acc ? acc.name + (l.own_invoice ? ' · its own invoice' : ' · a line on the client\'s invoice') : h('span', { class: 'warntext' }, 'none yet: Edit location')],
 l.delivery_notes ? ['Delivery notes', l.delivery_notes] : null,
       l.active ? null : ['Status', 'inactive']]),
     h('div', { class: 'btns wbtns' },
@@ -1142,6 +1147,19 @@ l.delivery_notes ? ['Delivery notes', l.delivery_notes] : null,
       cl.length ? h('span', { class: 'tflag' }, (cl[0].partial ? 'less on ' : 'nothing on ') + niceDate(cl[0].from_date)) : null));
   };
   const addLeaf = (a) => h('div', { class: 'tleaf' }, h('button', { type: 'button', class: 'tnode t-add', onclick: () => editLocation(c, { account_id: a.id, name: '', address_line1: '' }, accs, contacts, reload) }, '+ Location'));
+  // Under a client: its locations on one branch (lines on one invoice); a location with its own invoice gets its own branch.
+  const clientBranches = (a, shown) => {
+    const own = shown.filter((l) => l.own_invoice), shared = shown.filter((l) => !l.own_invoice);
+    const add = drawWide || drawSearch ? null : addLeaf(a);
+    if (!own.length) return [h('div', { class: 'tlocs' }, shared.map(leaf), add)];
+    const inv = (label, sub) => h('div', { class: 'tnode t-inv' }, h('span', { class: 'tkind' }, '🧾 ' + label), sub ? h('span', { class: 'tsub' }, sub) : null);
+    const sub = [];
+    if (shared.length || add) sub.push(h('div', { class: 'tcol tsubcol' }, inv('Invoice', shared.length > 1 ? `${shared.length} locations as lines` : shared.length ? '1 location' : 'no locations yet'),
+      h('div', { class: 'tlocs' }, shared.map(leaf), add)));
+    for (const l of own) sub.push(h('div', { class: 'tcol tsubcol' }, inv('Own invoice'), h('div', { class: 'tlocs' }, leaf(l))));
+    return [h('div', { class: 'tvline' }), h('div', { class: 'trow tsubrow' }, sub)];
+  };
+  let drawWide = false, drawSearch = false;
   const tq = h('input', { type: 'search', class: 'tsearch', placeholder: 'Search this customer: client, location, address, product…',
     value: state.treeQ && state.treeQ.co === c.id ? state.treeQ.q : (o.search && !c.name.toLowerCase().includes(o.search) ? o.search : '') });
   const treeBox = h('div', { class: 'tree' });
@@ -1150,16 +1168,17 @@ l.delivery_notes ? ['Delivery notes', l.delivery_notes] : null,
     state.treeQ = { co: c.id, q: tq.value };
     const pick = (a, ls) => { if (!s || accText(a).includes(s)) return ls; return ls.filter((l) => locText(l).includes(s)); };
     const wide = liveAccs.length + (orphans.length ? 1 : 0) + 1 > 7;
+    drawWide = wide; drawSearch = !!s;
     const cols = [];
     for (const a of liveAccs) {
       const mine = live.filter((l) => l.account_id === a.id), shown = pick(a, mine);
       if (s && !shown.length && !accText(a).includes(s)) continue;
       const off = locations.filter((l) => l.account_id === a.id && !l.active).length;
-      cols.push(h('div', { class: 'tcol' }, h('button', { type: 'button', class: 'tnode t-cl', onclick: () => openClient(a) },
+      cols.push(h('div', { class: 'tcol' + (mine.some((l) => l.own_invoice) ? ' tsplit' : '') }, h('button', { type: 'button', class: 'tnode t-cl', onclick: () => openClient(a) },
         h('span', { class: 'tkind' }, 'Client'), h('b', {}, a.name),
         h('span', { class: 'tsub' }, a.invoice_email ? '🧾 ' + a.invoice_email : 'no invoice e-mail'), a.phone ? h('span', { class: 'tsub' }, '📞 ' + a.phone) : null,
-        h('span', { class: 'tsub' }, mine.length > 1 ? (a.invoice_per_location ? `${mine.length} invoices a month` : '1 invoice a month, all locations') : mine.length ? '1 invoice a month' : 'no locations')),
-      h('div', { class: 'tlocs' }, shown.map(leaf), wide || s ? null : addLeaf(a)),
+        h('span', { class: 'tsub' }, (() => { const v = invSplit(a); return v.mine.length ? `${v.n} invoice${v.n === 1 ? '' : 's'} a month` : 'no locations'; })())),
+      ...clientBranches(a, shown),
       s && shown.length < mine.length ? h('div', { class: 'tsub tcenter' }, `${mine.length - shown.length} more not matching`) : off && !s ? h('div', { class: 'tsub tcenter' }, `+ ${off} inactive location${off === 1 ? '' : 's'}`) : null));
     }
     const orph = orphans.filter((l) => !s || locText(l).includes(s));
@@ -1428,8 +1447,6 @@ function editAccount(company, a, contacts, after) {
   const email = h('input', { value: a.invoice_email || '', placeholder: 'several: separate with commas' });
   const ref = h('input', { value: a.reference || '', placeholder: 'cost centre / PO number (optional)' });
   const phone = h('input', { type: 'tel', value: a.phone || '', placeholder: 'e.g. 082 123 4567' });
-  const split = h('select', {}, h('option', { value: 'one', selected: !a.invoice_per_location }, 'One invoice a month, each location as line items'),
-    h('option', { value: 'per', selected: !!a.invoice_per_location }, 'One invoice per location'));
   const active = h('input', { type: 'checkbox', checked: a.active });
   // Delete (admins, Shane 8 Dec 2026): only a client with no locations at all, so no order or delivery history is lost.
   const del = a.id && isAdmin() ? [{ label: 'Delete client', class: 'danger', run: async () => {
@@ -1446,11 +1463,12 @@ function editAccount(company, a, contacts, after) {
     h('div', { class: 'muted small' }, `A client of ${company.name} gets their own invoices and statement.`),
     h('div', { class: 'grid2' }, field('Client name (on the invoice and statement)', name), field('Contact number', phone)),
     h('div', { class: 'grid2' }, field('Invoices and statements e-mailed to', email), field('Reference on the invoice', ref)),
-    field('Invoices', split), h('label', { class: 'muted' }, active, ' active')),
+    h('div', { class: 'small muted' }, 'Its locations are lines on one monthly invoice. A location that needs its own invoice: tick "Own invoice" on that location.'),
+    h('label', { class: 'muted' }, active, ' active')),
   [...del, { label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim()) throw new Error('Give the client a name');
     const row = { name: name.value.trim(), invoice_email: checkInvoiceEmails(email.value), phone: phone.value.trim() || null, reference: ref.value.trim() || null,
-      invoice_per_location: split.value === 'per', active: active.checked };
+      active: active.checked };
     if (a.id) await q(sb.from('accounts').update(row).eq('id', a.id));
     else await q(sb.from('accounts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
     toast('Client saved'); await after();
@@ -1467,6 +1485,8 @@ async function editLocation(company, l, accounts, contacts, after) {
   const acc = h('select', {}, accs.length === 1 ? null : h('option', { value: '', disabled: true, hidden: true, selected: !accs.some((a) => a.id === l.account_id) }, '— choose —'),
     accs.map((a) => h('option', { value: a.id, selected: a.id === l.account_id || accs.length === 1 }, a.name)));
   const active = h('input', { type: 'checkbox', checked: l.active });
+  const ownInv = h('select', {}, h('option', { value: 'no', selected: !l.own_invoice }, 'A line on the client\'s monthly invoice'),
+    h('option', { value: 'yes', selected: !!l.own_invoice }, 'Its own invoice'));
   // Delete (admins, Shane 8 Dec 2026): the database refuses a location with history (deliveries today or earlier, invoiced).
   const del = l.id && isAdmin() ? [{ label: 'Delete location', class: 'danger', run: async () => {
     if (!confirm(`Delete the location "${l.name}"? Its order and future deliveries are removed too. This cannot be undone.`)) return false;
@@ -1478,7 +1498,7 @@ async function editLocation(company, l, accounts, contacts, after) {
       a1.value = company.billing_line1 || ''; a2.value = company.billing_line2 || ''; city.value = company.billing_city || ''; pc.value = company.billing_postcode || '';
     } }, 'Same as the company address'), h('span', { class: 'muted small' }, ' ' + [company.billing_line1, company.billing_city].filter(Boolean).join(', '))) : null,
     field('Address', a1), field('Address line 2', a2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
-    field('Client (invoiced for this location)', acc),
+    h('div', { class: 'grid2' }, field('Client (invoiced for this location)', acc), field('Invoice', ownInv)),
     field('Delivery notes', notes), l.id ? h('label', { class: 'muted' }, active, ' active') : null, ...(os ? os.nodes : [])),
   [...del, { label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim() || !a1.value.trim()) throw new Error('Name and address are required');
@@ -1487,7 +1507,7 @@ async function editLocation(company, l, accounts, contacts, after) {
     if (os && !lines && !confirm('No order for this location yet (no product chosen). Save the location without an order?')) return false;
     const row = { name: name.value.trim(), address_line1: a1.value.trim(), address_line2: a2.value.trim() || null, city: city.value.trim() || null,
       postcode: pc.value.trim() || null, delivery_notes: notes.value.trim() || null, account_id: Number(acc.value),
-      active: active.checked };
+      own_invoice: ownInv.value === 'yes', active: active.checked };
     if (l.id) { await q(sb.from('locations').update(row).eq('id', l.id)); toast('Saved'); await after(); return; }
     const loc = await q(sb.from('locations').insert({ ...row, branch_id: company.branch_id, company_id: company.id }).select('id').single());
     if (lines) {
