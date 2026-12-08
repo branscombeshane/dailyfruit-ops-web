@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-08.3';
+const APP_VERSION = '2026-12-08.4';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1093,6 +1093,7 @@ function showCompany(k, box, o) {
     put(body, info([
       ['Company', c.name],
       ['Invoices and statements to', a.invoice_email || h('span', { class: 'warntext' }, 'no e-mail yet')],
+      ['Contact number', a.phone || '—'],
       a.reference ? ['Reference on the invoice', a.reference] : null,
       ['Invoices', mine.length > 1 ? (a.invoice_per_location ? `${mine.length} a month, one per location` : `1 a month, ${mine.length} locations as line items`) : mine.length ? '1 a month' : 'none (no locations yet)'],
       a.active ? null : ['Status', 'inactive']]),
@@ -1156,7 +1157,7 @@ l.delivery_notes ? ['Delivery notes', l.delivery_notes] : null,
       const off = locations.filter((l) => l.account_id === a.id && !l.active).length;
       cols.push(h('div', { class: 'tcol' }, h('button', { type: 'button', class: 'tnode t-cl', onclick: () => openClient(a) },
         h('span', { class: 'tkind' }, 'Client'), h('b', {}, a.name),
-        h('span', { class: 'tsub' }, a.invoice_email ? '🧾 ' + a.invoice_email : 'no invoice e-mail'),
+        h('span', { class: 'tsub' }, a.invoice_email ? '🧾 ' + a.invoice_email : 'no invoice e-mail'), a.phone ? h('span', { class: 'tsub' }, '📞 ' + a.phone) : null,
         h('span', { class: 'tsub' }, mine.length > 1 ? (a.invoice_per_location ? `${mine.length} invoices a month` : '1 invoice a month, all locations') : mine.length ? '1 invoice a month' : 'no locations')),
       h('div', { class: 'tlocs' }, shown.map(leaf), wide || s ? null : addLeaf(a)),
       s && shown.length < mine.length ? h('div', { class: 'tsub tcenter' }, `${mine.length - shown.length} more not matching`) : off && !s ? h('div', { class: 'tsub tcenter' }, `+ ${off} inactive location${off === 1 ? '' : 's'}`) : null));
@@ -1343,7 +1344,7 @@ async function newCustomer(after) {
   try { os = await orderSetup(); } catch (err) { fail(err); return; }
   const name = h('input', { required: true });
   const vatNo = h('input', { placeholder: 'empty if none' });
-  const accName = h('input', { placeholder: 'empty = the company name' }), email = h('input', { type: 'email' });
+  const accName = h('input', { placeholder: 'empty = the company name' }), email = h('input', { type: 'email' }), phone = h('input', { type: 'tel', placeholder: 'e.g. 082 123 4567' });
   const b1 = h('input'), b2 = h('input'), bcity = h('input'), bpc = h('input');
   const locName = h('input', { placeholder: 'e.g. Head office (empty = the company name)' });
   const a1 = h('input'), a2 = h('input'), city = h('input'), pc = h('input');
@@ -1356,7 +1357,8 @@ async function newCustomer(after) {
     h('div', { class: 'grid2' }, field('Company name', name), field('VAT number', vatNo)),
     field('Address (on the invoices)', b1), field('Address line 2', b2), h('div', { class: 'grid2' }, field('City', bcity), field('Postcode', bpc)),
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-cl' }, 'Client'), 'who gets the invoices (the company itself, or e.g. a department or person)'),
-    h('div', { class: 'grid2' }, field('Client name (on the invoices)', accName), field('E-mail for invoices and statements', email)),
+    h('div', { class: 'grid2' }, field('Client name (on the invoices)', accName), field('Contact number', phone)),
+    field('E-mail for invoices and statements', email),
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-lo' }, 'Location'), 'where we deliver'),
     field('Location name', locName), h('label', {}, same, ' Deliver to the company address'), otherAddr,
     ...os.nodes,
@@ -1366,6 +1368,7 @@ async function newCustomer(after) {
     if (!n) throw new Error('Company name is required');
     if (!b1.value.trim()) throw new Error('The company address is required (it goes on the invoices)');
     if (!same.checked && !a1.value.trim()) throw new Error('Type the delivery address, or tick "Deliver to the company address"');
+    const invEmail = checkInvoiceEmails(email.value);
     const lines = os.read();
     if (!lines && !confirm('No order yet (no product chosen). Save the customer without an order?')) return false;
     const t = (x) => x.value.trim() || null;
@@ -1376,7 +1379,7 @@ async function newCustomer(after) {
       vat_number: vatNo.value.trim() || null,
       billing_line1: b1.value.trim(), billing_line2: t(b2), billing_city: t(bcity), billing_postcode: t(bpc) }).select('*').single());
     const acc = await q(sb.from('accounts').insert({ branch_id: bid, company_id: co.id, name: accName.value.trim() || n,
-      invoice_email: email.value.trim() || null }).select('id').single());
+      invoice_email: invEmail, phone: phone.value.trim() || null }).select('id').single());
     const loc = await q(sb.from('locations').insert({ branch_id: bid, company_id: co.id, account_id: acc.id, name: locName.value.trim() || n, ...addr }).select('id').single());
     if (lines) {
       try { await os.save(bid, loc.id, lines); }
@@ -1408,6 +1411,15 @@ function editCompany(c, after) {
 
 // A client = a billing account: name (a person or a cost centre), the person it is for, where invoices and statements go,
 // a reference for the invoice, one invoice or one per location.
+// Invoice e-mail(s), comma separated: required, each must look like an address (Shane, 8 Dec 2026).
+function checkInvoiceEmails(v) {
+  const list = String(v || '').split(/[,;]/).map((x) => x.trim()).filter(Boolean);
+  if (!list.length) throw new Error('Type the e-mail address the invoices and statements go to');
+  const bad = list.find((x) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+  if (bad) throw new Error(`"${bad}" is not an e-mail address`);
+  return list.join(', ');
+}
+
 // A client: who gets the invoices and statement. Just a name and where the invoices go (Shane, 5 Dec 2026: no separate
 // "people"; old clients keep their link to a contact in the database, it is simply not shown).
 function editAccount(company, a, contacts, after) {
@@ -1415,17 +1427,18 @@ function editAccount(company, a, contacts, after) {
   const name = h('input', { value: a.name, placeholder: 'e.g. Susan Paul, Finance department, or the company name' });
   const email = h('input', { value: a.invoice_email || '', placeholder: 'several: separate with commas' });
   const ref = h('input', { value: a.reference || '', placeholder: 'cost centre / PO number (optional)' });
+  const phone = h('input', { type: 'tel', value: a.phone || '', placeholder: 'e.g. 082 123 4567' });
   const split = h('select', {}, h('option', { value: 'one', selected: !a.invoice_per_location }, 'One invoice a month, each location as line items'),
     h('option', { value: 'per', selected: !!a.invoice_per_location }, 'One invoice per location'));
   const active = h('input', { type: 'checkbox', checked: a.active });
   dialog(a.id ? 'Edit client' : 'New client', h('div', { style: 'display:grid;gap:10px' },
     h('div', { class: 'muted small' }, `A client of ${company.name} gets their own invoices and statement.`),
-    field('Client name (on the invoice and statement)', name),
+    h('div', { class: 'grid2' }, field('Client name (on the invoice and statement)', name), field('Contact number', phone)),
     h('div', { class: 'grid2' }, field('Invoices and statements e-mailed to', email), field('Reference on the invoice', ref)),
     field('Invoices', split), h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim()) throw new Error('Give the client a name');
-    const row = { name: name.value.trim(), invoice_email: email.value.trim() || null, reference: ref.value.trim() || null,
+    const row = { name: name.value.trim(), invoice_email: checkInvoiceEmails(email.value), phone: phone.value.trim() || null, reference: ref.value.trim() || null,
       invoice_per_location: split.value === 'per', active: active.checked };
     if (a.id) await q(sb.from('accounts').update(row).eq('id', a.id));
     else await q(sb.from('accounts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
