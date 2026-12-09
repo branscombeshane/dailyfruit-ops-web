@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-09.3';
+const APP_VERSION = '2026-12-09.4';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -373,22 +373,47 @@ async function viewSchedule(main) {
 // ------------------------------------------------------------------------------------------------
 async function viewStock(main) {
   const today = isoToday();
-  if (!state.stockFrom) { state.stockFrom = addDays(today, 1); state.stockTo = addDays(today, 7); }
+  const monday = (iso) => addDays(iso, -((new Date(iso + 'T12:00:00Z').getUTCDay() + 6) % 7));
+  const dow = (iso) => (new Date(iso + 'T12:00:00Z').getUTCDay() + 6) % 7;   // Mon 0 .. Sun 6
+  // Buying runs (Shane, 9 Dec 2026): stock for Mon-Tue is bought on the Fri/Sat before; for Wed-Fri on the Mon/Tue.
+  const runMonTue = (mon) => ({ from: mon, to: addDays(mon, 1), buy: [addDays(mon, -3), addDays(mon, -2)], label: 'Mon–Tue', buyLabel: 'Fri/Sat' });
+  const runWedFri = (mon) => ({ from: addDays(mon, 2), to: addDays(mon, 4), buy: [mon, addDays(mon, 1)], label: 'Wed–Fri', buyLabel: 'Mon/Tue' });
+  const runAfter = (r) => (dow(r.from) === 0 ? runWedFri(monday(r.from)) : runMonTue(addDays(monday(r.from), 7)));
+  const runBefore = (r) => (dow(r.from) === 0 ? runWedFri(addDays(r.from, -7)) : runMonTue(monday(r.from)));
+  // The run being bought for now: Mon/Tue -> this Wed-Fri; Wed to Sun -> next Mon-Tue.
+  const curRun = dow(today) <= 1 ? runWedFri(monday(today)) : runMonTue(addDays(monday(today), 7));
+  if (!state.stockFrom) { state.stockFrom = curRun.from; state.stockTo = curRun.to; }
   if (state.stockTo < state.stockFrom) state.stockTo = state.stockFrom;
   const from = state.stockFrom, to = state.stockTo;
   const set = (f, t) => { state.stockFrom = f; state.stockTo = t; renderTab(); };
-  const monday = (iso) => addDays(iso, -((new Date(iso + 'T12:00:00Z').getUTCDay() + 6) % 7));
+  const isRun = (dow(from) === 0 && to === addDays(from, 1)) || (dow(from) === 2 && to === addDays(from, 2));
+  const selRun = isRun ? (dow(from) === 0 ? runMonTue(from) : runWedFri(monday(from))) : null;
+  const DN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], MN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const shortDay = (iso) => `${DN[dow(iso)]} ${Number(iso.slice(8, 10))}`;
+  const dayMon = (iso) => `${shortDay(iso)} ${MN[Number(iso.slice(5, 7)) - 1]}`;
+  const runRange = (r) => `${shortDay(r.from)} – ${dayMon(r.to)}`;
+  const runBtn = (r) => h('button', { class: r.from === from && r.to === to ? 'primary' : '', title: `Bought ${shortDay(r.buy[0])} / ${shortDay(r.buy[1])}`,
+    onclick: () => set(r.from, r.to) }, runRange(r));
+  const nextRun = runAfter(curRun);
+  const runSeg = h('span', { class: 'runbar' }, h('b', {}, 'Buying for: '),
+    h('span', { class: 'seg' },
+      h('button', { title: 'Previous buying run', onclick: () => { const r = runBefore(selRun || curRun); set(r.from, r.to); } }, '‹'),
+      runBtn(curRun), runBtn(nextRun),
+      h('button', { title: 'Next buying run', onclick: () => { const r = runAfter(selRun || curRun); set(r.from, r.to); } }, '›')));
+  const runNote = h('div', { class: 'help noprint', style: 'margin:-4px 0 8px' }, selRun ? h('span', { class: 'muted' }, `Stock for ${runRange(selRun)}: bought ${shortDay(selRun.buy[0])} and ${dayMon(selRun.buy[1])}`)
+      : h('span', { class: 'muted' }, 'Mon–Tue stock is bought on the Fri/Sat before; Wed–Fri stock on the Mon/Tue.'));
   const fromIn = h('input', { type: 'date', value: from, onchange: (e) => set(e.target.value, to < e.target.value ? e.target.value : to) });
   const toIn = h('input', { type: 'date', value: to, onchange: (e) => set(from, e.target.value) });
   const quick = (label, f, t) => h('button', { class: f === from && t === to ? 'primary' : '', onclick: () => set(f, t) }, label);
   const days = [];
   for (let d = from; d <= to && days.length < 62; d = addDays(d, 1)) days.push(d);
-  const toolbar = h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Stock schedule'),
+  const toolbar = h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Stock schedule'), runSeg,
+    h('span', { class: 'spacer' }), h('button', { onclick: () => window.print() }, '🖨 Print'), h('button', { onclick: () => csv() }, '⬇ CSV'));
+  const otherBar = h('div', { class: 'toolbar noprint' }, h('span', { class: 'muted' }, 'Other days:'),
     h('label', { class: 'muted' }, 'From ', fromIn), h('label', { class: 'muted' }, 'to ', toIn),
     h('span', { class: 'seg' }, quick('Tomorrow', addDays(today, 1), addDays(today, 1)), quick('Next 7 days', addDays(today, 1), addDays(today, 7)),
-      quick('This week', monday(today), addDays(monday(today), 6)), quick('Next week', addDays(monday(today), 7), addDays(monday(today), 13))),
-    h('span', { class: 'spacer' }), h('button', { onclick: () => window.print() }, '🖨 Print'), h('button', { onclick: () => csv() }, '⬇ CSV'));
-  if (days.length && days[days.length - 1] < to) toolbar.append(h('span', { class: 'warntext' }, 'Showing the first 62 days'));
+      quick('This week', monday(today), addDays(monday(today), 6)), quick('Next week', addDays(monday(today), 7), addDays(monday(today), 13))));
+  if (days.length && days[days.length - 1] < to) otherBar.append(h('span', { class: 'warntext' }, 'Showing the first 62 days'));
   const last = days[days.length - 1];
   const [needs, totals] = await Promise.all([
     qAll(() => sb.from('fruit_needs').select('item_id,item_name,delivery_date,quantity').eq('branch_id', state.branchId).gte('delivery_date', from).lte('delivery_date', last).order('item_name')),
@@ -453,7 +478,7 @@ async function viewStock(main) {
     h('tfoot', {}, h('tr', {}, h('th', { class: 'stick' }, 'Total'), days.map((d) => h('th', { class: 'num' }, dayTotal(d) || '–')),
       days.length > 1 ? h('th', { class: 'num tot' }, list.reduce((s2, it) => s2 + it.total, 0)) : null))))
     : h('div', { class: 'panel' }, h('div', { class: 'empty' }, 'No deliveries scheduled in these days.'));
-  main.replaceChildren(toolbar,
+  main.replaceChildren(toolbar, runNote, otherBar,
     h('div', { class: 'tiles' },
       tile('Items needed', list.length, () => breakdown(null, null)),
       tile('Total units', list.reduce((s2, it) => s2 + it.total, 0), () => breakdown(null, null)),
