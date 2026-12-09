@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-09.1';
+const APP_VERSION = '2026-12-09.2';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -20,7 +20,7 @@ const TABS = [
   ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['schools', 'Schools', 'schools'], ['staff', 'Users', 'admin'],
 ];
 
-const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, custFilter: 'active', custSort: 'name', custSearch: '', openLocs: new Set(), stockFrom: null, stockTo: null, prodFilter: 'active', prodSort: 'ordered', prodSearch: '' };
+const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, custFilter: '', custSort: 'name', custSearch: '', openLocs: new Set(), stockFrom: null, stockTo: null, prodFilter: 'active', prodSort: 'ordered', prodSearch: '' };
 
 // ------------------------------------------------------------------------------------------------
 // Small helpers
@@ -672,7 +672,7 @@ async function viewHome(main) {
         onclick: () => { dlg.close(); companyDialog(x); } }, h('td', {}, x.company_name), h('td', { class: 'num' }, x.locations.size), h('td', { class: 'num' }, x.lines)))))), [{ label: 'Close' }]);
       dlg.classList.add('wide');
     }),
-    ftile('Regular order lines', regular.filter((l) => l.start_date <= today).length, h('div', { class: 'sub' }, 'weekly and fortnightly'), () => { state.custFilter = 'active'; goTab('customers'); }),
+    ftile('Regular order lines', regular.filter((l) => l.start_date <= today).length, h('div', { class: 'sub' }, 'weekly and fortnightly'), () => { state.custFilter = ''; goTab('customers'); }),
     ftile('New customers', newCos.length, h('div', { class: 'sub' }, 'first delivery this month'), () => changesDialog(`New customers — ${monthLabel(mStart)}`, newCos), newCos.length ? 'good' : ''),
     ftile('Customers stopping', stopCos.length, h('div', { class: 'sub' }, 'last delivery this month'), () => changesDialog(`Customers stopping — ${monthLabel(mStart)}`, stopCos), stopCos.length ? 'warn' : ''),
     ftile('Orders starting', starting.length, h('div', { class: 'sub' }, 'regular, next 7 days'), () => linesDialog('Regular orders starting in the next 7 days', starting, 'start_date')),
@@ -934,8 +934,8 @@ async function viewCustomers(main) {
   const reload = () => renderTabKeepScroll();
   const isRegular = (r) => r.frequency !== 'once';
   const live = (r) => r.is_current && (isRegular(r) || r.start_date >= today);   // running or still to come
-  const recentOnce = (r) => r.frequency === 'once' && r.start_date >= ago30 && r.start_date < today;   // once-off delivered in the last 30 days
-  const isActive = (k) => k.lines.some((r) => live(r) || recentOnce(r));
+  const recent = (r) => r.start_date < today && (!r.end_date || r.end_date >= ago30);   // delivered at some point in the last 30 days
+  const ordered30 = (k) => k.lines.some((r) => live(r) || recent(r));
   // Per company: its accounts, locations, people, lines, weekly trays / value.
   const C = new Map(cos.map((c) => [c.id, { c, locs: [], lines: [], people: [], accounts: [], closed: [], trays: 0, value: 0 }]));
   for (const l of locs) if (C.has(l.company_id)) C.get(l.company_id).locs.push(l);
@@ -948,15 +948,13 @@ async function viewCustomers(main) {
     if (r.is_current && r.start_date <= today) { k.trays += linePerWeek(r) * r.quantity; k.value += lineWeekVal(r); }
   }
   const FILTERS = {
-    active: { label: 'Active customers', sub: 'running, upcoming or ordered in 30 days', test: isActive },
     starting: { label: 'Starting soon', sub: 'a regular order starts in 30 days', test: (k) => k.lines.some((r) => isRegular(r) && r.start_date > today && r.start_date <= in30) },
     ending: { label: 'Ending soon', sub: 'a regular order ends in 30 days', warn: true, test: (k) => k.lines.some((r) => isRegular(r) && r.end_date && r.end_date >= today && r.end_date <= in30) },
     once: { label: 'Once-off orders', sub: 'still to deliver', test: (k) => k.lines.some((r) => r.frequency === 'once' && r.start_date >= today) },
     closed: { label: 'Changed days ahead', sub: 'a day with a different order', test: (k) => k.closed.length > 0 },
-    none: { label: 'No running orders', sub: 'active company, nothing in 30 days', test: (k) => k.c.active && !isActive(k) },
+    quiet: { label: 'No orders in 30 days', sub: 'nothing delivered or coming', test: (k) => !ordered30(k) },
     noclient: { label: 'Location without a client', sub: 'needs a client', warn: true,
       test: (k) => k.locs.some((l) => l.active && !k.accounts.some((a) => a.id === l.account_id)) },
-    all: { label: 'All companies', sub: 'incl. inactive', test: () => true },
   };
   // Which lines a filter is about (opened and marked in the detail).
   const lineHit = {
@@ -980,23 +978,24 @@ async function viewCustomers(main) {
     showCompany(C.get(id), detail, { today, in30, reload, hit: lineHit[state.custFilter], search: state.custSearch.trim().toLowerCase() });
   };
   const render = () => {
-    const f = FILTERS[state.custFilter] || FILTERS.active;
+    const f = FILTERS[state.custFilter];   // no tile chosen = every company
     const s = state.custSearch.trim().toLowerCase();
     tiles.replaceChildren(...Object.entries(FILTERS).map(([key, F]) => {
       const n = [...C.values()].filter(F.test).length;
-      const t = tile(F.label, n, () => { state.custFilter = key; render(); }, (state.custFilter === key ? 'on' : '') + (F.warn && n ? ' warn' : ''));
+      const t = tile(F.label, n, () => { state.custFilter = state.custFilter === key ? '' : key; render(); }, (state.custFilter === key ? 'on' : '') + (F.warn && n ? ' warn' : ''));
       t.append(h('div', { class: 'sub' }, F.sub)); return t;
     }));
     // A search looks through every company, whatever tile is chosen.
-    let rows = s ? [...C.values()].filter((k) => texts.get(k.c.id).includes(s)) : [...C.values()].filter(f.test);
+    let rows = s ? [...C.values()].filter((k) => texts.get(k.c.id).includes(s)) : f ? [...C.values()].filter(f.test) : [...C.values()];
     rows.sort(state.custSort === 'value' ? (x, y) => y.value - x.value || x.c.name.localeCompare(y.c.name) : (x, y) => x.c.name.localeCompare(y.c.name));
-    list.replaceChildren(h('div', { class: 'pad muted' }, `${rows.length} compan${rows.length === 1 ? 'y' : 'ies'}${s ? ' (searched in all companies)' : ''}`),
+    list.replaceChildren(h('div', { class: 'pad muted' }, `${rows.length} compan${rows.length === 1 ? 'y' : 'ies'}${s ? ' (searched in all companies)' : f ? ` · ${f.label.toLowerCase()} (tap the tile again for all)` : ''}`),
       rows.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Company'), h('th', { class: 'num' }, 'Trays/wk'), h('th', { class: 'num' }, 'Per week'))),
         h('tbody', {}, rows.map((k) => {
           const nl = k.locs.filter((l) => l.active).length;
           return h('tr', { class: 'click' + (k.c.id === state.companyId ? ' sel' : ''), 'data-co': k.c.id, onclick: () => {
             open(k.c.id); if (window.innerWidth <= 900) detail.scrollIntoView({ behavior: 'smooth' }); } },
-          h('td', {}, k.c.name, k.c.active ? null : h('span', { class: 'badge' }, 'inactive'), k.closed.length ? h('span', { class: 'badge warn', title: 'changed days ahead' }, 'changed days') : null,
+          h('td', {}, k.c.name, k.c.active ? null : h('span', { class: 'badge' }, 'inactive'),
+            ordered30(k) ? null : h('span', { class: 'badge', title: 'nothing delivered in the last 30 days and nothing coming' }, 'no orders in 30 days'), k.closed.length ? h('span', { class: 'badge warn', title: 'changed days ahead' }, 'changed days') : null,
             nl > 1 ? h('div', { class: 'muted small' }, `${nl} locations`) : null),
           h('td', { class: 'num' }, k.trays ? Math.round(k.trays * 10) / 10 : ''),
           h('td', { class: 'num' }, k.value ? money(k.value) : ''));
@@ -1121,7 +1120,7 @@ function showCompany(k, box, o) {
     const acc = accs.find((a) => a.id === l.account_id);
     put(body, info([
       ['Delivers to', addrOf(l) || '—'], ['Client (invoiced)', acc ? acc.name + (l.own_invoice ? ' · its own invoice' : ' · a line on the client\'s invoice') : h('span', { class: 'warntext' }, 'none yet: Edit location')],
-l.delivery_notes ? ['Delivery notes', l.delivery_notes] : null,
+l.delivery_notes ? ['Delivery notes', h('span', { style: 'white-space:pre-line' }, l.delivery_notes)] : null,
       l.active ? null : ['Status', 'inactive']]),
     h('div', { class: 'btns wbtns' },
       l.active ? h('button', { class: 'primary', onclick: () => newLine({ id: l.id, label: `${c.name} — ${l.name}` }, after) }, '+ Order line') : null,
@@ -1576,7 +1575,7 @@ async function viewProductList(main, subnav) {
     const list = [...by.values()].sort((x, y) => y.perWeek - x.perWeek || x.name.localeCompare(y.name));
     const dlg = dialog(`${p.name}: who orders it`, list.length ? h('div', { class: 'dlist' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Customer'),
       h('th', { class: 'num' }, 'Locations'), h('th', { class: 'num' }, 'Per week'), h('th', { class: 'num' }, 'Once-off'))),
-    h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => { dlg.close(); state.custSearch = x.name; state.custFilter = 'active'; state.companyId = x.id; goTab('customers'); } },
+    h('tbody', {}, list.map((x) => h('tr', { class: 'click', onclick: () => { dlg.close(); state.custSearch = x.name; state.custFilter = ''; state.companyId = x.id; goTab('customers'); } },
       h('td', {}, x.name), h('td', { class: 'num' }, x.locs.size), h('td', { class: 'num' }, Math.round(x.perWeek * 10) / 10 || ''), h('td', { class: 'num' }, x.once || ''))))))
       : h('div', { class: 'empty' }, 'Nobody has it in a running order.'), [{ label: 'Close' }]);
     dlg.classList.add('wide');
