@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-09.2';
+const APP_VERSION = '2026-12-09.3';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -219,6 +219,13 @@ async function viewSchedule(main) {
     q(sb.from('fruit_needs').select('item_name,quantity').eq('branch_id', state.branchId).eq('delivery_date', state.date).order('quantity', { ascending: false })),
     q(sb.from('vehicles').select('id,number,name,description').eq('branch_id', state.branchId).eq('active', true).order('number')),
   ]);
+  // The locations' standing delivery notes (shown on each stop for the drivers).
+  const locIds = [...new Set(rows.map((r) => r.location_id))];
+  const locNotes = new Map();
+  for (let i = 0; i < locIds.length; i += 300) {
+    const part = await q(sb.from('locations').select('id,delivery_notes').in('id', locIds.slice(i, i + 300)).not('delivery_notes', 'is', null));
+    for (const l of part) if ((l.delivery_notes || '').trim()) locNotes.set(l.id, l.delivery_notes.trim());
+  }
   const live = rows.filter((r) => r.status === 'scheduled');
   // Stops: one per customer location per truck; products listed inside (skipped ones struck through).
   const stops = new Map();
@@ -269,6 +276,7 @@ async function viewSchedule(main) {
       ondragstart: (e) => { const keys = state.selected.has(st.key) ? [...state.selected] : [st.key]; e.dataTransfer.setData('text/plain', JSON.stringify(keys)); e.dataTransfer.effectAllowed = 'move'; } },
     box, h('span', { class: 'seq' }, st.veh ? (i + 1) : ''),
     h('div', { class: 'who' }, h('div', { class: 'co' }, st.company), h('div', { class: 'muted' }, st.location),
+      locNotes.has(st.loc) ? h('div', { class: 'locnote' }, '📋 ', locNotes.get(st.loc)) : null,
       h('div', { class: 'prods' }, st.items.map((r) => h('button', { class: 'link prod' + (r.status === 'skipped' ? ' skipped' : ''), title: 'Change quantity, notes or skip',
         onclick: (e) => { e.stopPropagation(); editDelivery(r, truckName(st.veh)); } }, `${r.product_name} ×${r.quantity}`, r.notes ? ' 📝' : '')))),
     h('span', { class: 'trays' }, st.trays), arrows);
