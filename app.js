@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-08.7';
+const APP_VERSION = '2026-12-09.1';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -921,7 +921,7 @@ function daysRun(days) {
 function dateRange(a, b) { return a === b ? niceDate(a) : `${niceDate(a)} – ${niceDate(b)}`; }
 
 async function viewCustomers(main) {
-  const today = isoToday(), in30 = addDays(today, 30);
+  const today = isoToday(), in30 = addDays(today, 30), ago30 = addDays(today, -30);
   const bid = state.branchId;
   const [cos, lines, locs, people, accts, closed] = await Promise.all([
     qAll(() => sb.from('companies').select('*').eq('branch_id', bid).order('id')),
@@ -934,6 +934,8 @@ async function viewCustomers(main) {
   const reload = () => renderTabKeepScroll();
   const isRegular = (r) => r.frequency !== 'once';
   const live = (r) => r.is_current && (isRegular(r) || r.start_date >= today);   // running or still to come
+  const recentOnce = (r) => r.frequency === 'once' && r.start_date >= ago30 && r.start_date < today;   // once-off delivered in the last 30 days
+  const isActive = (k) => k.lines.some((r) => live(r) || recentOnce(r));
   // Per company: its accounts, locations, people, lines, weekly trays / value.
   const C = new Map(cos.map((c) => [c.id, { c, locs: [], lines: [], people: [], accounts: [], closed: [], trays: 0, value: 0 }]));
   for (const l of locs) if (C.has(l.company_id)) C.get(l.company_id).locs.push(l);
@@ -946,12 +948,12 @@ async function viewCustomers(main) {
     if (r.is_current && r.start_date <= today) { k.trays += linePerWeek(r) * r.quantity; k.value += lineWeekVal(r); }
   }
   const FILTERS = {
-    active: { label: 'Active customers', sub: 'running or upcoming orders', test: (k) => k.lines.some(live) },
+    active: { label: 'Active customers', sub: 'running, upcoming or ordered in 30 days', test: isActive },
     starting: { label: 'Starting soon', sub: 'a regular order starts in 30 days', test: (k) => k.lines.some((r) => isRegular(r) && r.start_date > today && r.start_date <= in30) },
     ending: { label: 'Ending soon', sub: 'a regular order ends in 30 days', warn: true, test: (k) => k.lines.some((r) => isRegular(r) && r.end_date && r.end_date >= today && r.end_date <= in30) },
     once: { label: 'Once-off orders', sub: 'still to deliver', test: (k) => k.lines.some((r) => r.frequency === 'once' && r.start_date >= today) },
     closed: { label: 'Changed days ahead', sub: 'a day with a different order', test: (k) => k.closed.length > 0 },
-    none: { label: 'No running orders', sub: 'active company, nothing ordered', test: (k) => k.c.active && !k.lines.some(live) },
+    none: { label: 'No running orders', sub: 'active company, nothing in 30 days', test: (k) => k.c.active && !isActive(k) },
     noclient: { label: 'Location without a client', sub: 'needs a client', warn: true,
       test: (k) => k.locs.some((l) => l.active && !k.accounts.some((a) => a.id === l.account_id)) },
     all: { label: 'All companies', sub: 'incl. inactive', test: () => true },
@@ -985,10 +987,10 @@ async function viewCustomers(main) {
       const t = tile(F.label, n, () => { state.custFilter = key; render(); }, (state.custFilter === key ? 'on' : '') + (F.warn && n ? ' warn' : ''));
       t.append(h('div', { class: 'sub' }, F.sub)); return t;
     }));
-    let rows = [...C.values()].filter(f.test);
-    if (s) rows = rows.filter((k) => texts.get(k.c.id).includes(s));
+    // A search looks through every company, whatever tile is chosen.
+    let rows = s ? [...C.values()].filter((k) => texts.get(k.c.id).includes(s)) : [...C.values()].filter(f.test);
     rows.sort(state.custSort === 'value' ? (x, y) => y.value - x.value || x.c.name.localeCompare(y.c.name) : (x, y) => x.c.name.localeCompare(y.c.name));
-    list.replaceChildren(h('div', { class: 'pad muted' }, `${rows.length} compan${rows.length === 1 ? 'y' : 'ies'}`),
+    list.replaceChildren(h('div', { class: 'pad muted' }, `${rows.length} compan${rows.length === 1 ? 'y' : 'ies'}${s ? ' (searched in all companies)' : ''}`),
       rows.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Company'), h('th', { class: 'num' }, 'Trays/wk'), h('th', { class: 'num' }, 'Per week'))),
         h('tbody', {}, rows.map((k) => {
           const nl = k.locs.filter((l) => l.active).length;
