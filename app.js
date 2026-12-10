@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-10.2';
+const APP_VERSION = '2026-12-10.3';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1871,14 +1871,30 @@ function editProduct(p, items, after) {
 // Vehicles
 // ------------------------------------------------------------------------------------------------
 async function viewVehicles(main) {
-  const [rows, drivers] = await Promise.all([
+  const [rows, drivers, fleetList] = await Promise.all([
     q(sb.from('vehicles').select('*').eq('branch_id', state.branchId).order('active', { ascending: false }).order('number')),
     // Drivers from the master (Financials) app: active staff with job title Driver in this branch's company.
     sb.rpc('fin_drivers', { p_branch_id: state.branchId }).then((r) => (r.error ? null : r.data || [])),
+    // Vehicles from the master app's register (code, registration, type).
+    sb.rpc('fin_vehicles', { p_branch_id: state.branchId }).then((r) => (r.error ? null : r.data || [])),
   ]);
-  const edit = (v) => {
-    v = v || { number: (rows.reduce((m, r) => Math.max(m, r.number), 0) + 1), name: '', active: true };
+  // Same list as Dispatch: Johannesburg only (Cape Town's trucks are its own routes, typed here).
+  const fleet = fleetList && fleetList.length ? fleetList : null;
+  const fleetLabel = (f) => [f.code, f.registration, f.vehicle_type].filter(Boolean).join(' · ');
+  const codeNumber = (code) => { const m = /^(?:CPT )?(\d+)$/i.exec(code || ''); return m ? Number(m[1]) : null; };
+  const edit = (v, fromFleet) => {
+    const next = rows.reduce((m, r) => Math.max(m, r.number), 0) + 1;
+    if (!v) {
+      const n = fromFleet ? codeNumber(fromFleet.code) : null;
+      v = { number: n && !rows.some((r) => r.number === n) ? n : next, name: '', active: true, fleet_id: fromFleet ? fromFleet.fleet_id : null };
+    }
     const num = h('input', { type: 'number', min: 1, value: v.number }), desc = h('input', { value: v.description || '' });
+    const usedBy = (fid) => rows.find((r) => r.fleet_id === fid && r.id !== v.id);
+    const veh = fleet ? h('select', { onchange: () => { const f = fleet.find((x) => x.fleet_id === veh.value), n = f && codeNumber(f.code);
+      if (!v.id && n && !rows.some((r) => r.number === n)) num.value = n; } },
+      h('option', { value: '', disabled: true, hidden: true, selected: !v.fleet_id }, 'Choose the vehicle'),
+      fleet.map((f) => h('option', { value: f.fleet_id, selected: f.fleet_id === v.fleet_id }, fleetLabel(f) + (usedBy(f.fleet_id) ? ` (truck ${usedBy(f.fleet_id).number})` : ''))),
+      h('option', { value: '__none', selected: v.fleet_id === 'none' }, 'Not in the master app (e.g. a rental)')) : null;
     const active = h('input', { type: 'checkbox', checked: v.active });
     const linked = drivers && drivers.find((d) => d.emp_no === v.driver_emp_no);
     // A name that is not (or no longer) in the driver list stays selectable until a driver is picked.
@@ -1887,12 +1903,20 @@ async function viewVehicles(main) {
       ? h('select', {}, h('option', { value: '', disabled: true, hidden: true, selected: !v.name }, 'Choose a driver'), keep,
         drivers.map((d) => h('option', { value: d.emp_no, selected: !!linked && d.emp_no === linked.emp_no }, d.name)))
       : h('input', { value: v.name });
-    dialog(v.id ? 'Edit vehicle' : 'New vehicle', h('div', { style: 'display:grid;gap:10px' }, h('div', { class: 'grid2' }, field('Number', num), field('Driver', name)),
+    dialog(v.id ? 'Edit vehicle' : 'New vehicle', h('div', { style: 'display:grid;gap:10px' },
+      fleet ? field('Vehicle (from the master app, as in Dispatch)', veh) : fleetList === null ? h('div', { class: 'small warntext' }, 'Could not read the vehicle list from the master app.') : null,
+      h('div', { class: 'grid2' }, field('Truck number', num), field('Driver', name)),
       drivers ? h('div', { class: 'small muted' }, `${drivers.length} drivers from the master app (job title Driver, still employed).`)
         : h('div', { class: 'small warntext' }, 'Could not read the driver list from the master app - type the name for now.'),
       field('Area', desc), h('label', { class: 'muted' }, active, ' active')),
     [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
       const row = { number: Number(num.value), description: desc.value.trim() || null, active: active.checked };
+      if (fleet) {
+        if (!veh.value) throw new Error('Choose the vehicle (or "Not in the master app")');
+        row.fleet_id = veh.value === '__none' ? 'none' : veh.value;   // 'none' = chosen: not in the register
+        const other = row.fleet_id && usedBy(row.fleet_id);
+        if (other) throw new Error(`That vehicle is already truck ${other.number} (${other.name})`);
+      }
       if (!drivers) row.name = name.value.trim();
       else if (name.value === '__keep') row.name = v.name;
       else { const d = drivers.find((x) => x.emp_no === name.value); if (d) { row.name = d.name; row.driver_emp_no = d.emp_no; } }
@@ -1901,14 +1925,21 @@ async function viewVehicles(main) {
       toast('Saved'); renderTabKeepScroll();
     } }]);
   };
+  const fleetOf = (v) => fleet && v.fleet_id && fleet.find((f) => f.fleet_id === v.fleet_id);
+  const notUsed = fleet ? fleet.filter((f) => !rows.some((r) => r.fleet_id === f.fleet_id)) : [];
   main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Vehicles'), h('span', { class: 'spacer' }),
     h('button', { class: 'primary', onclick: () => edit(null) }, '+ New vehicle')),
-  h('div', { class: 'panel' }, rows.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, 'No.'), h('th', {}, 'Driver'), h('th', {}, 'Area'))),
+  h('div', { class: 'panel' }, rows.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, 'No.'), h('th', {}, 'Vehicle'), h('th', {}, 'Driver'), h('th', {}, 'Area'))),
     h('tbody', {}, rows.map((v) => h('tr', { class: 'click', onclick: () => edit(v) }, h('td', { class: 'num' }, v.number),
+      h('td', {}, fleetOf(v) ? fleetLabel(fleetOf(v)) : !fleet ? '' : v.fleet_id === 'none' ? h('span', { class: 'muted' }, 'not in the master app')
+        : h('span', { class: 'badge warn', title: 'Open it and choose the vehicle' }, v.fleet_id ? 'no longer in the master app' : 'choose from vehicle list')),
       h('td', {}, v.name, v.active ? null : h('span', { class: 'badge' }, 'inactive'),
         drivers && !drivers.some((d) => d.emp_no === v.driver_emp_no) ? h('span', { class: 'badge warn', title: 'Open it and choose the driver from the list' }, 'choose from driver list') : null),
       h('td', {}, v.description || '')))))
-    : h('div', { class: 'empty' }, 'No vehicles yet.')));
+    : h('div', { class: 'empty' }, 'No vehicles yet.')),
+  notUsed.length ? h('details', { class: 'panel' }, h('summary', { class: 'head' }, `In the master app, not on this list (${notUsed.length})`),
+    h('table', {}, h('tbody', {}, notUsed.map((f) => h('tr', {}, h('td', {}, fleetLabel(f)),
+      h('td', { class: 'num' }, h('button', { onclick: () => edit(null, f) }, '+ Add')))))) ) : '');
 }
 
 // ------------------------------------------------------------------------------------------------
