@@ -333,6 +333,13 @@
   .stepnum.done, .schstep.done .stepnum { background: var(--green); }
   .panel > .head.sub { border-top: 1px dashed var(--line); background: transparent; }
   input.schmoney { width: 96px; }
+  select.schprod { width: 11em; max-width: 100%; }
+  .schtotals { display: flex; flex-wrap: wrap; gap: 6px 22px; padding: 10px 14px; border-top: 1px solid var(--line); background: #fafaf7; }
+  .schtotals > span:first-child { color: var(--muted, #777); margin-right: auto; }
+  table.schedit td { vertical-align: top; padding-top: 8px; padding-bottom: 8px; }
+  table.schedit td.nowrap, table.schsum td.num { white-space: nowrap; }
+  @media (max-width: 760px) { select.schprod { width: 7.5em; } input.schmoney { width: 70px; }
+    table.schedit td.nowrap { white-space: normal; } table.schedit td.nowrap > input { display: inline-block; } }
   .schinv { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-top: 10px; }
   .wtitle { font-weight: 700; margin-bottom: 8px; }
   .schinvgrid { display: grid; grid-template-columns: 3fr 2fr; gap: 16px; }

@@ -188,9 +188,11 @@ async function schWeekView(main, nav) {
 }
 
 // Steps 1 and 2: the week's products, Ricky's costs and the selling prices, with the margin worked out as you type.
+// Once both are done the panel shows a short summary; "Change" opens the table again (Shane, 10 Dec 2026: "very busy").
 function schStepPrices(base, d, cats, wp, prevProds, prevWeek, s1, s2, head) {
   const prev = new Map(prevProds.map((x) => [x.category, x]));
   const show = SCH_CATS.filter(([c]) => cats.some((k) => k[0] === c) || wp.has(c));
+  const both = s1.done && s2.done, editing = !both || state.schPriceEdit === d.week.id;
   const totals = { sales: h('b'), cost: h('b'), profit: h('b'), pct: h('b') };
   const rows = show.map(([c, label]) => {
     const cur = wp.get(c), pv = prev.get(c);
@@ -198,7 +200,7 @@ function schStepPrices(base, d, cats, wp, prevProds, prevWeek, s1, s2, head) {
     const qty = d.invLines.filter((l) => l.category === c).reduce((s, l) => s + Number(l.quantity), 0);
     // The placeholder is only a prompt: it can't be picked (Shane, 5 Dec 2026).
     const hasCur = !!(cur && cur.product_id);
-    const sel = h('select', { style: 'width:10em;max-width:100%' }, h('option', { value: '', disabled: true, hidden: true, selected: !hasCur }, qty ? '– choose –' : '– not needed –'),
+    const sel = h('select', { class: 'schprod' }, h('option', { value: '', disabled: true, hidden: true, selected: !hasCur }, qty ? '– choose –' : '– not needed –'),
       opts.map((p) => h('option', { value: p.id, selected: hasCur && cur.product_id === p.id }, p.name)));
     const cost = h('input', { type: 'number', step: '0.01', min: 0, class: 'schmoney' });
     const price = h('input', { type: 'number', step: '0.01', min: 0, class: 'schmoney', value: cur && cur.price != null ? Number(cur.price) : '' });
@@ -207,27 +209,32 @@ function schStepPrices(base, d, cats, wp, prevProds, prevWeek, s1, s2, head) {
     const bagKg = () => (prod().unit === 'kg' && Number(prod().bag_size) > 0 ? Number(prod().bag_size) : null);
     // What to type for a week row x: the bag cost for bagged products (Ricky prices those per bag), else the cost per unit.
     const typed = (x) => { if (!x) return ''; if (bagKg()) return x.bag_cost != null ? Number(x.bag_cost) : x.cost != null ? Math.round(Number(x.cost) * bagKg() * 100) / 100 : ''; return x.cost != null ? Number(x.cost) : ''; };
-    const margin = h('td', { class: 'num' }), week = h('td', { class: 'num hide-sm' }), unit = h('span', { class: 'muted small' }), perKg = h('div', { class: 'muted small' }), priceUnit = h('span', { class: 'muted small' });
-    const r = { c, sel, cost, price, qty, pv, margin, week, unit, bagKg, typed };
+    const margin = h('td', { class: 'num' }), unit = h('span', { class: 'muted small' }), costHint = h('div', { class: 'muted small' }),
+      priceUnit = h('span', { class: 'muted small' }), priceHint = h('div', { class: 'muted small' });
+    const r = { c, label, sel, cost, price, qty, pv, cur, margin, unit, bagKg, typed, unitTxt };
     cost.value = cur && cur.product_id ? (sel.value = String(cur.product_id), typed(cur)) : '';
+    r.orig = { prod: sel.value, cost: cost.value === '' ? '' : String(cost.value), price: price.value };
     // Cost per unit (kg / each) from what was typed; 4 decimals like the table.
     r.unitCost = () => { if (cost.value === '') return null; const v = Number(cost.value); return bagKg() ? Math.round(v / bagKg() * 10000) / 10000 : v; };
+    const samePv = () => pv && Number(sel.value) === pv.product_id;
     r.calc = () => {
-      unit.textContent = bagKg() ? ` per ${schNum(bagKg())} kg bag` : ' per ' + unitTxt();
+      unit.textContent = bagKg() ? ` / ${schNum(bagKg())} kg bag` : ' / ' + unitTxt();
+      priceUnit.textContent = ' / ' + unitTxt();
       const cv = r.unitCost(), pr = price.value === '' ? null : Number(price.value);
-      priceUnit.textContent = ' per ' + unitTxt();
-      perKg.textContent = bagKg() && cv != null ? `= ${money(cv)} per kg` : '';
+      // Under each box: per kg for a bag cost, and last week's figure (only when it differs, to keep it quiet).
+      const pvCost = samePv() ? typed(pv) : '', pvPrice = samePv() && pv.price != null ? Number(pv.price) : '';
+      costHint.textContent = [bagKg() && cv != null ? `${money(cv)} / kg` : '', pvCost !== '' && String(pvCost) !== String(cost.value) ? `last week ${money(pvCost)}` : ''].filter(Boolean).join(' · ');
+      priceHint.textContent = pvPrice !== '' && String(pvPrice) !== String(price.value) ? `last week ${money(pvPrice)}` : '';
       r.sales = pr == null ? 0 : Math.round(qty * pr * 100) / 100; r.costAmt = cv == null ? null : Math.round(qty * cv * 100) / 100;
+      r.pct = cv == null || pr == null || !pr ? null : Math.round((pr - cv) / pr * 1000) / 10;
       if (cv == null || pr == null) margin.replaceChildren(h('span', { class: 'muted' }, cv == null ? 'no cost' : 'no price'));
-      else margin.replaceChildren(h('span', { class: pr < cv ? 'warntext' : '' }, `${money(pr - cv)} · ${pr ? Math.round((pr - cv) / pr * 1000) / 10 : 0}%`));
-      week.replaceChildren(...[qty && pr != null ? h('div', {}, money(r.sales)) : '–', qty && pr != null && cv != null ? h('div', { class: 'small muted' }, 'profit ' + money(r.sales - r.costAmt)) : null].filter(Boolean));
+      else margin.replaceChildren(h('span', { class: pr < cv ? 'warntext' : '' }, `${r.pct}%`), h('div', { class: 'muted small' }, money(pr - cv) + ' / ' + unitTxt()));
     };
     for (const el of [cost, price]) el.addEventListener('input', () => { r.calc(); sum(); });
-    sel.addEventListener('change', () => { const same = pv && Number(sel.value) === pv.product_id; cost.value = same ? typed(pv) : ''; price.value = same && pv.price != null ? Number(pv.price) : ''; r.calc(); sum(); });
-    const pvBag = pv && pv.bag_cost != null ? ` (${money(pv.bag_cost)}/bag)` : '';
-    const pvTxt = pv ? `${pv.cost != null ? money(pv.cost) + pvBag : '–'} → ${pv.price != null ? money(pv.price) : '–'}` + (pv.product_id !== (cur && cur.product_id) && base.product.get(pv.product_id) ? ` (${base.product.get(pv.product_id).name})` : '') : '–';
-    r.row = h('tr', {}, h('td', {}, h('b', {}, label)), h('td', {}, sel), h('td', { class: 'num' }, qty ? `${schNum(qty)} ${unitTxt() === 'each' ? '' : 'kg'}` : '–'),
-      h('td', { class: 'num muted hide-sm' }, pvTxt), h('td', {}, 'R ', cost, unit, perKg), h('td', {}, 'R ', price, priceUnit), margin, week);
+    sel.addEventListener('change', () => { cost.value = samePv() ? typed(pv) : ''; price.value = samePv() && pv.price != null ? Number(pv.price) : ''; r.calc(); sum(); });
+    const qtyTxt = qty ? `${schNum(qty)}${unitTxt() === 'each' ? '' : ' kg'}` : '–';
+    r.row = h('tr', {}, h('td', {}, h('div', { class: 'small muted' }, label), sel), h('td', { class: 'num' }, qtyTxt),
+      h('td', { class: 'nowrap' }, 'R ', cost, unit, costHint), h('td', { class: 'nowrap' }, 'R ', price, priceUnit, priceHint), margin);
     return r;
   });
   function sum() {
@@ -236,35 +243,74 @@ function schStepPrices(base, d, cats, wp, prevProds, prevWeek, s1, s2, head) {
     totals.pct.textContent = sales ? Math.round((sales - cost) / sales * 1000) / 10 + '%' : '–';
   }
   rows.forEach((r) => r.calc()); sum();
-  const copyPrev = (k) => { for (const r of rows) if (r.pv && r.pv[k] != null && (!r.sel.value || Number(r.sel.value) === r.pv.product_id)) { if (!r.sel.value) r.sel.value = r.pv.product_id; if (k === 'cost') r.cost.value = r.typed(r.pv); else r.price.value = Number(r.pv[k]); r.calc(); } sum(); };
-  const save = async (btn, step) => {
+  const totalsLine = h('div', { class: 'schtotals' }, h('span', {}, 'Goods this week (VAT 0%)'), h('span', {}, 'sales ', totals.sales), h('span', {}, 'cost ', totals.cost),
+    h('span', {}, 'profit ', totals.profit), h('span', {}, 'margin ', totals.pct));
+
+  if (!editing) {
+    // Done: one quiet line per product.
+    const done = rows.filter((r) => r.sel.value);
+    return h('div', { class: 'panel', id: 'sch-step-prices' },
+      h('div', { class: 'head' }, h('span', { class: 'stepnum done' }, '✓'), 'Costs and selling prices',
+        h('span', { class: 'muted hide-sm' }, ' · costs ' + s1.text.replace(/^Entered /, '') + ' · prices ' + s2.text.replace(/^Set /, '')), h('span', { class: 'spacer' }),
+        h('button', { onclick: () => { state.schPriceEdit = d.week.id; renderTabKeepScroll(); } }, 'Change')),
+      h('div', { class: 'xscroll' }, h('table', { class: 'schsum' }, h('thead', {}, h('tr', {}, h('th', {}, 'Product'), h('th', { class: 'num' }, 'Schedule'),
+        h('th', { class: 'num' }, 'Cost'), h('th', { class: 'num' }, 'Price'), h('th', { class: 'num' }, 'Margin'), h('th', { class: 'num hide-sm' }, 'This week'))),
+      h('tbody', {}, done.map((r) => { const cv = r.unitCost(), pr = r.price.value === '' ? null : Number(r.price.value), u = r.unitTxt();
+        return h('tr', {}, h('td', {}, base.product.get(Number(r.sel.value))?.name || r.label, h('span', { class: 'muted small' }, ' · ' + r.label)),
+          h('td', { class: 'num' }, r.qty ? `${schNum(r.qty)}${u === 'each' ? '' : ' kg'}` : '–'),
+          h('td', { class: 'num' }, cv == null ? '–' : `${money(cv)} / ${u}`), h('td', { class: 'num' }, pr == null ? '–' : `${money(pr)} / ${u}`),
+          h('td', { class: 'num' + (r.pct != null && r.pct < 0 ? ' warntext' : '') }, r.pct == null ? '–' : r.pct + '%'),
+          h('td', { class: 'num hide-sm' }, r.qty && pr != null ? money(r.sales) : '–')); })))),
+      totalsLine);
+  }
+
+  const fillPrev = () => {
+    let n = 0;
+    for (const r of rows) {
+      if (!r.pv || (r.sel.value && Number(r.sel.value) !== r.pv.product_id)) continue;
+      if (!r.sel.value && base.product.get(r.pv.product_id)) r.sel.value = r.pv.product_id;
+      if (r.cost.value === '' && r.typed(r.pv) !== '') { r.cost.value = r.typed(r.pv); n++; }
+      if (r.price.value === '' && r.pv.price != null) { r.price.value = Number(r.pv.price); n++; }
+      r.calc();
+    }
+    sum(); toast(n ? `Filled ${n} empty box${n === 1 ? '' : 'es'} from last week` : 'Nothing empty to fill');
+  };
+  // One Save: a step is marked done (with time and name) when its figures changed, or when it was not done and is now complete.
+  const save = async (btn) => {
     if (d.invoices.length && !confirm('Invoices for this week are already recorded in Sage. Change the products / prices anyway? (Re-do the invoices if the totals change.)')) return;
-    const missing = rows.filter((r) => r.qty && (!r.sel.value || (step === 'costs' ? r.cost.value === '' : r.price.value === '')));
-    if (missing.length && !confirm(`${missing.map((r) => SCH_CATS.find((k) => k[0] === r.c)[1]).join(', ')} ${missing.length === 1 ? 'has' : 'have'} no ${step === 'costs' ? 'cost' : 'selling price'} yet. Save anyway?`)) return;
+    const needed = rows.filter((r) => r.qty);
+    const changed = (k) => rows.some((r) => String(r[k].value) !== r.orig[k] || (r.sel.value !== r.orig.prod && r[k].value !== ''));
+    const complete = (k) => needed.every((r) => r.sel.value && r[k].value !== '');
+    const markCosts = changed('cost') || (!s1.done && complete('cost'));
+    const markPrices = changed('price') || (!s2.done && complete('price'));
+    const missing = needed.filter((r) => !r.sel.value || r.cost.value === '' || r.price.value === '');
+    if (missing.length && !confirm(`${missing.map((r) => r.label).join(', ')} ${missing.length === 1 ? 'is' : 'are'} not complete yet (product, cost or price). Save anyway?`)) return;
     btn.disabled = true;
     try {
       const up = rows.filter((r) => r.sel.value).map((r) => ({ week_id: d.week.id, category: r.c, product_id: Number(r.sel.value),
         price: r.price.value === '' ? null : Number(r.price.value), cost: r.unitCost(),
         bag_cost: r.bagKg() && r.cost.value !== '' ? Number(r.cost.value) : null }));
       if (up.length) await q(sb.from('school_week_products').upsert(up, { onConflict: 'week_id,category' }));
-      await schMark(d.week.id, step);
-      toast(step === 'costs' ? 'Costs saved' : 'Selling prices saved'); renderTabKeepScroll();
+      if (markCosts && complete('cost')) await schMark(d.week.id, 'costs');
+      if (markPrices && complete('price')) await schMark(d.week.id, 'prices');
+      state.schPriceEdit = null;
+      toast('Saved'); renderTabKeepScroll();
     } catch (err) { fail(err); } finally { btn.disabled = false; }
   };
   return h('div', { class: 'panel', id: 'sch-step-prices' },
-    head(s1), h('div', { class: 'head sub' }, h('span', { class: 'stepnum' + (s2.done ? ' done' : '') }, s2.done ? '✓' : 2), s2.title, h('span', { class: 'muted hide-sm' }, ' · ' + s2.text)),
-    h('div', { class: 'xscroll' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Item'), h('th', {}, 'Product'), h('th', { class: 'num' }, 'On the schedule'),
-      h('th', { class: 'num hide-sm' }, prevWeek ? `Week ${prevWeek.week_no || ''}: cost → price` : 'Last week'), h('th', {}, '1 · Cost (Ricky)'), h('th', {}, '2 · Selling price'), h('th', { class: 'num' }, 'Margin'), h('th', { class: 'num hide-sm' }, 'This week'))),
-    h('tbody', {}, rows.map((r) => r.row)),
-    h('tfoot', {}, h('tr', {}, h('th', { colspan: 3 }, 'Goods this week (excl. VAT 0%)'), h('th', { class: 'hide-sm' }), h('th', {}, 'cost ', totals.cost), h('th', {}, 'sales ', totals.sales),
-      h('th', { class: 'num' }, totals.pct), h('th', { class: 'num hide-sm' }, 'profit ', totals.profit))))),
+    h('div', { class: 'head' }, h('span', { class: 'stepnum' + (both ? ' done' : '') }, both ? '✓' : s1.done ? 2 : 1),
+      'Costs and selling prices', h('span', { class: 'muted hide-sm' }, ' · ' + (!s1.done ? 'step 1: enter Ricky\'s costs' : !s2.done ? 'step 2: set the selling prices' : 'changing')), h('span', { class: 'spacer' }),
+      prevWeek ? h('button', { title: 'Fills only empty boxes, for the same products as last week', onclick: fillPrev }, '↺ Fill from last week') : null),
+    h('div', { class: 'xscroll' }, h('table', { class: 'schedit' }, h('thead', {}, h('tr', {}, h('th', {}, 'Product'), h('th', { class: 'num' }, 'Schedule'),
+      h('th', { title: 'Per bag for bagged veg, as Ricky sends them (the cost per kg comes from the bag size in Setup › Products); each for fruit' }, 'Cost (Ricky)'),
+      h('th', { title: 'Per kg / each, excl. VAT, this week only' }, 'Selling price'), h('th', { class: 'num' }, 'Margin'))),
+    h('tbody', {}, rows.map((r) => r.row)))),
+    totalsLine,
     h('div', { class: 'pad', style: 'display:flex;gap:8px;align-items:center;flex-wrap:wrap' },
-      prevWeek ? h('button', { onclick: () => copyPrev('cost') }, '↺ Last week\'s costs') : null,
-      h('button', { class: s1.done ? '' : 'primary', onclick: (e) => save(e.target, 'costs') }, '1 · Save costs'),
+      h('span', { class: 'muted small' }, 'Costs per bag (veg) / each (fruit); prices per kg / each, excl. VAT. Schedule = the department\'s quantities, rounded per school.'),
       h('span', { class: 'spacer' }),
-      prevWeek ? h('button', { onclick: () => copyPrev('price') }, '↺ Last week\'s prices') : null,
-      h('button', { class: s1.done && !s2.done ? 'primary' : '', onclick: (e) => save(e.target, 'prices') }, '2 · Save selling prices')),
-    h('div', { class: 'pad muted small', style: 'padding-top:0' }, 'Costs: per bag for bagged veg (as Ricky sends them; the cost per kg is worked out from the bag size in Setup › Products), each for fruit. Selling prices per kg / each. Excl. VAT, this week only. Quantities are the department\'s schedule, rounded per school.'));
+      both ? h('button', { onclick: () => { state.schPriceEdit = null; renderTabKeepScroll(); } }, 'Cancel') : null,
+      h('button', { class: 'primary', onclick: (e) => save(e.target) }, 'Save')));
 }
 
 // Which Sage invoices this week needs: per contractor a goods invoice (if any goods) and a delivery invoice (if schools).
