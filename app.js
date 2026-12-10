@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-09.4';
+const APP_VERSION = '2026-12-10.1';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -353,6 +353,11 @@ async function viewSchedule(main) {
   };
   renderStrip(); renderList();
 
+  const pdfCtx = { date: state.date, byTruck, truckIds, truckName, vehicles, locNotes };
+  toolbar.append(
+    h('button', { title: 'The day before: lay out the trays per truck', onclick: () => pdfDialog('packing', pdfCtx) }, '⬇ Packing schedule'),
+    h('button', { title: 'On the day: goes with the driver', onclick: () => pdfDialog('delivery', pdfCtx) }, '⬇ Delivery schedule'));
+
   main.replaceChildren(toolbar,
     h('div', { class: 'tiles' },
       tile('Deliveries', live.length, () => deliveriesDialog(`Deliveries — ${niceDate(state.date)}`, live, truckName)),
@@ -367,6 +372,98 @@ async function viewSchedule(main) {
     h('details', { class: 'panel fruit' }, h('summary', { class: 'head' }, 'Fruit needed (', needs.length, ' items)'),
       needs.length ? h('table', {}, h('tbody', {}, needs.map((n) => h('tr', {}, h('td', {}, n.item_name), h('td', { class: 'num' }, n.quantity)))))
         : h('div', { class: 'empty' }, 'Nothing to pack.')));
+}
+// ------------------------------------------------------------------------------------------------
+// Packing schedule (the day before: lay out the trays per truck) and delivery schedule (on the day, with the driver), as PDFs.
+// ------------------------------------------------------------------------------------------------
+let pdfLib = null;
+function loadPdfLib() {
+  if (!pdfLib) pdfLib = (async () => {
+    const add = (src) => new Promise((ok, bad) => { const sc = document.createElement('script'); sc.src = src; sc.onload = ok;
+      sc.onerror = () => bad(new Error('Could not load the PDF maker - check the connection and try again')); document.head.append(sc); });
+    await add('vendor/jspdf-4.2.1.min.js'); await add('vendor/jspdf-autotable-5.0.9.min.js');
+    return window.jspdf.jsPDF;
+  })().catch((e) => { pdfLib = null; throw e; });
+  return pdfLib;
+}
+function pdfDialog(kind, ctx) {
+  const withStops = ctx.truckIds.filter((id) => (ctx.byTruck.get(id) || []).length);
+  const loose = (ctx.byTruck.get(0) || []).length;
+  const pick = h('select', {}, h('option', { value: 'all' }, `All trucks (${withStops.length}), one page each`),
+    withStops.map((id) => h('option', { value: id, selected: state.openTruck === id }, `${ctx.truckName(id)} - ${ctx.byTruck.get(id).length} stops`)),
+    loose ? h('option', { value: '0', selected: state.openTruck === 0 }, `${NO_TRUCK} - ${loose} stops`) : null);
+  const what = kind === 'packing' ? 'Packing schedule' : 'Delivery schedule';
+  dialog(`${what} · ${niceDate(ctx.date)}`, h('div', { class: 'stack' },
+    h('div', { class: 'muted' }, kind === 'packing'
+      ? 'For the day before: per truck, the trays to lay out (totals per product) and each stop with its products and notes.'
+      : 'For the driver on the day: the stops in order with address, products, delivery notes and a space for the time and signature.'),
+    field('Trucks', pick),
+    loose && kind === 'delivery' ? h('div', { class: 'warntext' }, `${loose} customer${loose === 1 ? ' is' : 's are'} not on a truck yet.`) : null),
+  [{ label: 'Cancel' }, { label: 'Download PDF', class: 'primary', run: () => schedulePdf(kind, ctx, pick.value) }]);
+}
+async function schedulePdf(kind, ctx, which) {
+  const JsPDF = await loadPdfLib();
+  const ids = which === 'all' ? [...ctx.truckIds.filter((id) => (ctx.byTruck.get(id) || []).length), ...((ctx.byTruck.get(0) || []).length ? [0] : [])] : [Number(which)];
+  if (!ids.length) throw new Error('No stops on this day');
+  // Standard PDF fonts only know Latin-1: swap typographic dashes and quotes, drop the rest (emoji).
+  const t = (x) => String(x ?? '').replace(/[–—]/g, '-').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[^\n\x20-\xff]/g, '').trim();
+  let logoData = null;
+  try { const b = await (await fetch('icons/daily-fruit-logo.png?v=1')).blob(); logoData = await new Promise((ok) => { const fr = new FileReader(); fr.onload = () => ok(fr.result); fr.readAsDataURL(b); }); } catch { logoData = null; }
+  const packing = kind === 'packing';
+  const doc = new JsPDF({ orientation: packing ? 'portrait' : 'landscape', unit: 'mm', format: 'a4' });
+  const W = doc.internal.pageSize.getWidth(), M = 12;
+  const title = packing ? 'Packing schedule' : 'Delivery schedule';
+  const day = t(niceDate(ctx.date));
+  const made = new Date().toLocaleString('en-ZA', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const notesOf = (st) => {
+    const out = [];
+    if (ctx.locNotes.has(st.loc)) out.push(t(ctx.locNotes.get(st.loc)));
+    for (const r of st.items) if (r.status === 'scheduled' && r.notes) out.push(`${t(r.product_name)}: ${t(r.notes)}`);
+    return out.join('\n');
+  };
+  const prodsOf = (st) => st.items.filter((r) => r.status === 'scheduled').map((r) => `${t(r.product_name)} x ${r.quantity}`).join('\n');
+  ids.forEach((vid, n) => {
+    if (n) doc.addPage();
+    const list = ctx.byTruck.get(vid) || [];
+    const trays = list.reduce((a, st) => a + st.trays, 0);
+    const v = vid ? ctx.vehicles.find((x) => x.id === vid) : null;
+    let y = M;
+    if (logoData) { try { doc.addImage(logoData, 'PNG', W - M - 40, y - 2, 40, 6.1); } catch { /* no logo */ } }
+    doc.setFont('helvetica', 'bold'); doc.setFontSize(16); doc.text(`${title} - ${t(ctx.truckName(vid))}`, M, y + 3);
+    doc.setFont('helvetica', 'normal'); doc.setFontSize(10);
+    y += 9; doc.text(`${packing ? 'For delivery on' : 'Delivery day:'} ${day}   |   ${list.length} stop${list.length === 1 ? '' : 's'}   |   ${trays} trays${v && v.description ? '   |   ' + t(v.description) : ''}`, M, y);
+    y += 4;
+    if (packing) {
+      // Trays to lay out for this truck, per product.
+      const per = new Map();
+      for (const st of list) for (const r of st.items) if (r.status === 'scheduled') per.set(r.product_name, (per.get(r.product_name) || 0) + r.quantity);
+      const tot = [...per].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      doc.autoTable({ startY: y + 2, margin: { left: M, right: M }, tableWidth: 110, theme: 'grid',
+        head: [['Lay out for this truck', 'Qty', 'Done']], body: [...tot.map(([p, q]) => [t(p), q, '']), [{ content: 'Total', styles: { fontStyle: 'bold' } }, { content: trays, styles: { fontStyle: 'bold' } }, '']],
+        styles: { fontSize: 9, cellPadding: 1.5 }, headStyles: { fillColor: [60, 60, 60] }, columnStyles: { 1: { halign: 'right', cellWidth: 14 }, 2: { cellWidth: 12 } } });
+      y = doc.lastAutoTable.finalY + 4;
+      doc.autoTable({ startY: y, margin: { left: M, right: M, bottom: 14 }, theme: 'grid',
+        head: [['#', 'Customer', 'Products', 'Trays', 'Notes', 'Packed']],
+        body: list.map((st, i) => [vid ? i + 1 : '', `${t(st.company)}\n${t(st.location)}`, prodsOf(st), st.trays, notesOf(st), '']),
+        styles: { fontSize: 8.5, cellPadding: 1.5, valign: 'top' }, headStyles: { fillColor: [60, 60, 60] },
+        columnStyles: { 0: { cellWidth: 8, halign: 'right' }, 1: { cellWidth: 52 }, 2: { cellWidth: 52 }, 3: { cellWidth: 12, halign: 'right' }, 5: { cellWidth: 14 } } });
+    } else {
+      doc.autoTable({ startY: y + 2, margin: { left: M, right: M, bottom: 14 }, theme: 'grid',
+        head: [['#', 'Customer and address', 'Products', 'Trays', 'Delivery notes', 'Time', 'Name and signature']],
+        body: list.map((st, i) => [vid ? i + 1 : '', `${t(st.company)}\n${t(st.location)}${st.address ? '\n' + t(st.address) : ''}`, prodsOf(st), st.trays, notesOf(st), '', '']),
+        styles: { fontSize: 9, cellPadding: 1.8, valign: 'top' }, bodyStyles: { minCellHeight: 13 }, headStyles: { fillColor: [60, 60, 60] },
+        columnStyles: { 0: { cellWidth: 8, halign: 'right' }, 1: { cellWidth: 70 }, 2: { cellWidth: 55 }, 3: { cellWidth: 13, halign: 'right' }, 5: { cellWidth: 18 }, 6: { cellWidth: 45 } } });
+    }
+  });
+  // Page footers.
+  const pages = doc.getNumberOfPages(), H = doc.internal.pageSize.getHeight();
+  for (let i = 1; i <= pages; i++) {
+    doc.setPage(i); doc.setFontSize(8); doc.setTextColor(120);
+    doc.text(`${title} - ${day} - made ${made}`, M, H - 6); doc.text(`Page ${i} of ${pages}`, W - M, H - 6, { align: 'right' });
+  }
+  const one = ids.length === 1 ? ' ' + t(ctx.truckName(ids[0])).replace(/[^\w -]+/g, '').trim() : '';
+  doc.save(`${title} ${ctx.date}${one}.pdf`);
+  toast(`${title} downloaded`);
 }
 // ------------------------------------------------------------------------------------------------
 // Stock schedule: how much of each item is needed per day for the scheduled deliveries in a date range
