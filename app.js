@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-10.3';
+const APP_VERSION = '2026-12-10.4';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -17,7 +17,7 @@ const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6
 const FREQ_LABEL = { once: 'Once off', weekly: 'Weekly', fortnightly: 'Fortnightly' };
 const TABS = [
   ['home', 'Dashboard'], ['customers', 'Customers and Ordering'], ['stock', 'Stock schedule'], ['products', 'Products'],
-  ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['schools', 'Schools', 'schools'], ['staff', 'Users', 'admin'],
+  ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['holidays', 'Public holidays'], ['schools', 'Schools', 'schools'], ['staff', 'Users', 'admin'],
 ];
 
 const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, custFilter: '', custSort: 'name', custSearch: '', openLocs: new Set(), stockFrom: null, stockTo: null, prodFilter: 'active', prodSort: 'ordered', prodSearch: '' };
@@ -178,7 +178,7 @@ function renderTab() {
   const main = document.getElementById('main');
   if (!main) return;
   const view = { home: viewHome, schedule: viewSchedule, orders: viewCustomers, customers: viewCustomers, products: viewProducts,
-    vehicles: viewVehicles, staff: viewStaff, stock: viewStock, schools: viewSchools }[state.tab] || viewHome;
+    vehicles: viewVehicles, holidays: viewHolidays, staff: viewStaff, stock: viewStock, schools: viewSchools }[state.tab] || viewHome;
   // Refreshing the tab that is already on screen (after a save, another day/week, ...): keep the page as it is until the new
   // one is ready, with a small "Updating…" note, so it doesn't blank out and jump to the top (Shane, 5 Dec 2026). Only a
   // different tab starts from "Loading…".
@@ -213,11 +213,12 @@ async function viewSchedule(main) {
     h('span', { class: 'seg' }, modeBtn('day', 'Day'), modeBtn('week', 'Week')));
   if (state.schedMode === 'week') return viewScheduleWeek(main, toolbar);
 
-  const [rows, needs, vehicles] = await Promise.all([
+  const [rows, needs, vehicles, holNote] = await Promise.all([
     q(sb.from('schedule_view').select('*').eq('branch_id', state.branchId).eq('delivery_date', state.date)
       .order('route_seq', { nullsFirst: false }).order('company_name').order('location_name').range(0, 4999)),
     q(sb.from('fruit_needs').select('item_name,quantity').eq('branch_id', state.branchId).eq('delivery_date', state.date).order('quantity', { ascending: false })),
     q(sb.from('vehicles').select('id,number,name,description').eq('branch_id', state.branchId).eq('active', true).order('number')),
+    holidayNote(state.date),
   ]);
   // The locations' standing delivery notes (shown on each stop for the drivers).
   const locIds = [...new Set(rows.map((r) => r.location_id))];
@@ -358,7 +359,7 @@ async function viewSchedule(main) {
     h('button', { title: 'The day before: lay out the trays per truck', onclick: () => pdfDialog('packing', pdfCtx) }, '⬇ Packing schedule'),
     h('button', { title: 'On the day: goes with the driver', onclick: () => pdfDialog('delivery', pdfCtx) }, '⬇ Delivery schedule'));
 
-  main.replaceChildren(toolbar,
+  main.replaceChildren(toolbar, holNote,
     h('div', { class: 'tiles' },
       tile('Deliveries', live.length, () => deliveriesDialog(`Deliveries — ${niceDate(state.date)}`, live, truckName)),
       tile('Trays / units', live.reduce((s2, r) => s2 + r.quantity, 0), () => deliveriesDialog(`Deliveries — ${niceDate(state.date)}`, live, truckName)),
@@ -593,10 +594,11 @@ async function viewScheduleWeek(main, toolbar) {
   const d = new Date(state.date + 'T12:00:00Z');
   const monday = addDays(state.date, -((d.getUTCDay() + 6) % 7));
   const days = [0, 1, 2, 3, 4, 5, 6].map((i) => addDays(monday, i));
-  const [stops, vehicles] = await Promise.all([
+  const [stops, vehicles, holNote] = await Promise.all([
     q(sb.from('tray_stops').select('delivery_date,vehicle_id,total_qty').eq('branch_id', state.branchId)
       .gte('delivery_date', days[0]).lte('delivery_date', days[6]).range(0, 9999)),
     q(sb.from('vehicles').select('id,number,name').eq('branch_id', state.branchId).eq('active', true).order('number')),
+    holidayNote(monday),
   ]);
   const cell = new Map();
   for (const st of stops) {
@@ -605,7 +607,7 @@ async function viewScheduleWeek(main, toolbar) {
   }
   const rowsOf = [{ id: 0, label: NO_TRUCK }, ...vehicles.map((v) => ({ id: v.id, label: `(${v.number}) ${v.name}` }))];
   const tot = (day) => stops.filter((s2) => s2.delivery_date === day);
-  main.replaceChildren(toolbar,
+  main.replaceChildren(toolbar, holNote,
     h('div', { class: 'help muted' }, 'Big number: stops; small number: trays. Tap a square to open that truck on that day.'),
     h('div', { class: 'panel' }, h('table', { class: 'week' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Truck'), days.map((day) => h('th', { class: 'num' + (day === state.date ? ' today' : '') },
@@ -1251,6 +1253,7 @@ function showCompany(k, box, o) {
     put(body, info([
       ['Delivers to', addrOf(l) || '—'], ['Client (invoiced)', acc ? acc.name + (l.own_invoice ? ' · its own invoice' : ' · a line on the client\'s invoice') : h('span', { class: 'warntext' }, 'none yet: Edit location')],
 l.delivery_notes ? ['Delivery notes', h('span', { style: 'white-space:pre-line' }, l.delivery_notes)] : null,
+      l.holiday_mode === 'cancel' ? ['On public holidays', 'keeps its normal schedule: only the holiday\'s delivery is cancelled'] : null,
       l.active ? null : ['Status', 'inactive']]),
     h('div', { class: 'btns wbtns' },
       l.active ? h('button', { class: 'primary', onclick: () => newLine({ id: l.id, label: `${c.name} — ${l.name}` }, after) }, '+ Order line') : null,
@@ -1618,6 +1621,8 @@ async function editLocation(company, l, accounts, contacts, after) {
   const active = h('input', { type: 'checkbox', checked: l.active });
   const ownInv = h('select', {}, h('option', { value: 'no', selected: !l.own_invoice }, 'A line on the client\'s monthly invoice'),
     h('option', { value: 'yes', selected: !!l.own_invoice }, 'Its own invoice'));
+  const holMode = h('select', {}, h('option', { value: 'move', selected: l.holiday_mode !== 'cancel' }, 'Move with the standard (e.g. Tue holiday: Tue → Wed, Wed → Thu, Thu + Fri on Fri)'),
+    h('option', { value: 'cancel', selected: l.holiday_mode === 'cancel' }, 'Keep the normal schedule: only cancel the holiday\'s delivery'));
   // Delete (admins, Shane 8 Dec 2026): the database refuses a location with history (deliveries today or earlier, invoiced).
   const del = l.id && isAdmin() ? [{ label: 'Delete location', class: 'danger', run: async () => {
     if (!confirm(`Delete the location "${l.name}"? Its order and future deliveries are removed too. This cannot be undone.`)) return false;
@@ -1630,7 +1635,8 @@ async function editLocation(company, l, accounts, contacts, after) {
     } }, 'Same as the company address'), h('span', { class: 'muted small' }, ' ' + [company.billing_line1, company.billing_city].filter(Boolean).join(', '))) : null,
     field('Address', a1), field('Address line 2', a2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
     h('div', { class: 'grid2' }, field('Client (invoiced for this location)', acc), field('Invoice', ownInv)),
-    field('Delivery notes', notes), l.id ? h('label', { class: 'muted' }, active, ' active') : null, ...(os ? os.nodes : [])),
+    field('Delivery notes', notes), field('On public holidays', holMode),
+    l.id ? h('label', { class: 'muted' }, active, ' active') : null, ...(os ? os.nodes : [])),
   [...del, { label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim() || !a1.value.trim()) throw new Error('Name and address are required');
     if (!acc.value) throw new Error('Choose the client this location belongs to');
@@ -1638,7 +1644,7 @@ async function editLocation(company, l, accounts, contacts, after) {
     if (os && !lines && !confirm('No order for this location yet (no product chosen). Save the location without an order?')) return false;
     const row = { name: name.value.trim(), address_line1: a1.value.trim(), address_line2: a2.value.trim() || null, city: city.value.trim() || null,
       postcode: pc.value.trim() || null, delivery_notes: notes.value.trim() || null, account_id: Number(acc.value),
-      own_invoice: ownInv.value === 'yes', active: active.checked };
+      own_invoice: ownInv.value === 'yes', holiday_mode: holMode.value, active: active.checked };
     if (l.id) { await q(sb.from('locations').update(row).eq('id', l.id)); toast('Saved'); await after(); return; }
     const loc = await q(sb.from('locations').insert({ ...row, branch_id: company.branch_id, company_id: company.id }).select('id').single());
     if (lines) {
@@ -1940,6 +1946,135 @@ async function viewVehicles(main) {
   notUsed.length ? h('details', { class: 'panel' }, h('summary', { class: 'head' }, `In the master app, not on this list (${notUsed.length})`),
     h('table', {}, h('tbody', {}, notUsed.map((f) => h('tr', {}, h('td', {}, fleetLabel(f)),
       h('td', { class: 'num' }, h('button', { onclick: () => edit(null, f) }, '+ Add')))))) ) : '');
+}
+
+// ------------------------------------------------------------------------------------------------
+// Public holidays (Shane, 10 Dec 2026). The list comes from the master (Financials) app; the database moves the deliveries
+// (Tue holiday: Mon stays, Tue -> Wed, Wed -> Thu, Thu + Fri on Fri). Locations can keep their schedule instead.
+// ------------------------------------------------------------------------------------------------
+const HOL_MODES = [['move', 'Move deliveries on (standard)'], ['cancel', 'Cancel that day\'s deliveries'], ['normal', 'Deliver as normal']];
+const shortDay = (iso) => { const d = new Date(iso + 'T12:00:00Z');
+  return `${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()]} ${d.getUTCDate()} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getUTCMonth()]}`; };
+const mondayOf = (iso) => addDays(iso, -((new Date(iso + 'T12:00:00Z').getUTCDay() + 6) % 7));
+const isoDow = (iso) => ((new Date(iso + 'T12:00:00Z').getUTCDay() + 6) % 7) + 1;   // Mon 1 .. Sun 7
+
+// Where each day of a holiday week goes, as the database works it out (app.holiday_map): Map(day -> day | null = cancelled).
+function holidayMap(hols, mon, keepSchedule) {
+  let hm = hols.filter((x) => x.mode === 'move').map((x) => x.holiday_date).sort();
+  let hc = hols.filter((x) => x.mode === 'cancel').map((x) => x.holiday_date).sort();
+  if (keepSchedule) { hc = [...hc, ...hm].sort(); hm = []; }
+  const res = new Map(hc.map((d) => [d, null]));
+  if (!hm.length) return res;
+  const wk = [0, 1, 2, 3, 4].map((i) => addDays(mon, i)), off = new Set([...hm, ...hc]);
+  const work = wk.filter((d) => !off.has(d));
+  const first = hm.find((d) => isoDow(d) <= 5);
+  if (first) {
+    const srcs = wk.filter((d) => d >= first && !hc.includes(d)), aft = work.filter((d) => d > first), bef = work.filter((d) => d < first);
+    srcs.forEach((d, i) => res.set(d, aft.length ? aft[Math.min(i, aft.length - 1)] : bef.length ? bef[bef.length - 1] : null));
+  }
+  hm.filter((d) => isoDow(d) > 5).forEach((d) => res.set(d, work.length ? work[work.length - 1] : null));
+  return res;
+}
+// "Wed 16 Dec → Thu 17 Dec" lines for a map.
+function holidayMoveLines(map) {
+  const moved = [...map.entries()].filter(([a, b]) => a !== b && isoDow(a) !== 7).sort((x, y) => (x[0] < y[0] ? -1 : 1));   // no Sunday deliveries
+  if (!moved.length) return [];
+  const into = new Map();
+  for (const [, b] of moved) if (b) into.set(b, (into.get(b) || 0) + 1);
+  return moved.map(([a, b]) => {
+    if (!b) return `${shortDay(a)}: cancelled`;
+    const combined = into.get(b) > 1 || !map.has(b) || map.get(b) === b;
+    return `${shortDay(a)} → ${shortDay(b)}` + (combined ? ` (together with ${shortDay(b).split(' ')[0]}'s)` : '');
+  });
+}
+
+// Banner on the Delivery schedule for a day (or week) in a holiday week.
+async function holidayNote(iso) {
+  const mon = mondayOf(iso);
+  const { data, error } = await sb.from('holidays').select('holiday_date,name,mode').eq('branch_id', state.branchId)
+    .gte('holiday_date', mon).lte('holiday_date', addDays(mon, 6)).order('holiday_date');
+  if (error || !data || !data.length) return '';
+  const on = data.filter((x) => x.mode !== 'normal');
+  const names = data.map((x) => `${x.name} (${shortDay(x.holiday_date)})`).join(', ');
+  const lines = holidayMoveLines(holidayMap(data, mon, false));
+  return h('div', { class: 'panel holnote click', onclick: () => goTab('holidays') },
+    h('b', {}, '🎉 Public holiday week: ', names), ' ',
+    !on.length ? h('span', {}, 'Delivering as normal.')
+      : lines.length ? h('span', {}, 'Standard: ' + lines.join('; ') + '. Customers who keep their schedule only lose the holiday\'s delivery.')
+      : h('span', {}, on.every((x) => x.mode === 'cancel') ? 'The holiday\'s deliveries are cancelled.' : 'Deliveries moved: see the Public holidays tab.'),
+    h('span', { class: 'muted small' }, ' (Public holidays tab)'));
+}
+
+async function viewHolidays(main) {
+  let syncErr = null;
+  try { await q(sb.rpc('sync_holidays')); } catch (err) { syncErr = err; }
+  const today = isoToday();
+  const [hols, keep] = await Promise.all([
+    q(sb.from('holidays_view').select('*').eq('branch_id', state.branchId).gt('holiday_date', today).order('holiday_date')),
+    q(sb.from('locations').select('id,name,companies(name)').eq('branch_id', state.branchId).eq('active', true).eq('holiday_mode', 'cancel').order('name')),
+  ]);
+  const weeks = new Map();
+  for (const x of hols) { if (!weeks.has(x.week)) weeks.set(x.week, []); weeks.get(x.week).push(x); }
+  const horizon = addDays(today.slice(0, 8) + '01', 62).slice(0, 8) + '01';   // roughly the end of next month: scheduled up to there
+
+  const keepDialog = () => dialog(`Customers who keep their schedule (${keep.length})`, keep.length
+    ? h('div', {}, h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'On a public holiday only their holiday delivery is cancelled; their other days stay. Change it in Customers → the location → Edit location → "On public holidays".'),
+      h('table', {}, h('tbody', {}, keep.map((l) => h('tr', {}, h('td', {}, (l.companies && l.companies.name) || ''), h('td', {}, l.name))))))
+    : h('div', { class: 'muted' }, 'None: every customer moves with the standard. Set it per location in Customers → Edit location → "On public holidays".'),
+  [{ label: 'Close' }]);
+
+  const changesDialog = async (wk, title) => {
+    const body = h('div', {}, loading());
+    const dlg = dialog(title, body, [{ label: 'Close' }]); dlg.classList.add('wide');
+    try {
+      const rows = (await qAll(() => sb.from('deliveries').select('id,delivery_date,quantity,status,holiday_prev,locations(name,companies(name)),products(name)')
+        .eq('branch_id', state.branchId).eq('holiday_week', wk).order('delivery_date'))).filter((r) => r.holiday_prev && 'to' in r.holiday_prev);
+      const cust = (r) => `${(r.locations && r.locations.companies && r.locations.companies.name) || ''} — ${(r.locations && r.locations.name) || ''}`;
+      rows.sort((a, b) => cust(a).localeCompare(cust(b)) || (a.delivery_date < b.delivery_date ? -1 : 1));
+      body.replaceChildren(rows.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Customer'), h('th', {}, 'Product'), h('th', { class: 'num' }, 'Qty'), h('th', {}, 'Was on'), h('th', {}, 'Now'))),
+        h('tbody', {}, rows.map((r) => h('tr', {}, h('td', {}, cust(r)), h('td', {}, (r.products && r.products.name) || ''), h('td', { class: 'num' }, r.holiday_prev.q),
+          h('td', {}, shortDay(r.delivery_date)), h('td', {}, r.holiday_prev.to ? shortDay(r.holiday_prev.to) : h('span', { class: 'warntext' }, 'cancelled'))))))
+        : h('div', { class: 'muted' }, 'Nothing moved or cancelled in this week.'));
+    } catch (err) { body.replaceChildren(h('div', { class: 'warntext' }, err.message || String(err))); }
+  };
+
+  const setMode = async (x, sel, status) => {
+    sel.disabled = true; status.replaceChildren(h('span', { class: 'muted small' }, ' Working out the deliveries…'));
+    try {
+      const n = await q(sb.rpc('set_holiday_mode', { p_branch_id: state.branchId, p_date: x.holiday_date, p_mode: sel.value }));
+      toast(`${x.name}: ${HOL_MODES.find((m) => m[0] === sel.value)[1].toLowerCase()} (${n} deliveries changed)`);
+      renderTabKeepScroll();
+    } catch (err) { sel.value = x.mode; sel.disabled = false; status.replaceChildren(); fail(err); }
+  };
+
+  const weekPanel = ([wk, list]) => {
+    const map = holidayMap(list, wk, false), lines = holidayMoveLines(map), first = list[0];
+    const scheduled = wk < horizon;
+    return h('div', { class: 'panel holweek' },
+      h('div', { class: 'head' }, 'Week of ', shortDay(wk)),
+      list.map((x) => {
+        const status = h('span');
+        const sel = h('select', { onchange: () => setMode(x, sel, status) }, HOL_MODES.map(([v, label]) => h('option', { value: v, selected: x.mode === v }, label)));
+        return h('div', { class: 'holrow' }, h('div', {}, h('b', {}, shortDay(x.holiday_date)), ' ', x.name,
+          x.mode_set_by ? h('span', { class: 'muted small' }, ` · set by ${x.mode_set_by}`) : null), h('div', {}, sel, status));
+      }),
+      lines.length ? h('div', { class: 'small', style: 'margin-top:6px' }, h('b', {}, 'What happens: '), lines.join('; ')) : null,
+      list.some((x) => x.mode !== 'normal') && keep.length ? h('div', { class: 'small muted' }, `${keep.length} customer${keep.length === 1 ? '' : 's'} keep their schedule: only the holiday's delivery is cancelled.`) : null,
+      h('div', { class: 'tiles', style: 'margin-top:8px' },
+        tile('Moved', first.moved, () => changesDialog(wk, `Moved — week of ${shortDay(wk)}`)),
+        tile('Cancelled', first.cancelled, () => changesDialog(wk, `Cancelled — week of ${shortDay(wk)}`)),
+        tile('Keep their schedule', keep.length, keepDialog)),
+      scheduled ? null : h('div', { class: 'small muted' }, 'Not scheduled yet: the deliveries are moved by themselves when the schedule reaches this week.'));
+  };
+
+  main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Public holidays'), h('span', { class: 'spacer' }),
+    h('button', { onclick: keepDialog }, `Customers who keep their schedule (${keep.length})`)),
+  syncErr ? h('div', { class: 'panel warntext' }, 'Could not check the master app\'s list just now: ', syncErr.message || String(syncErr)) : '',
+  h('div', { class: 'help muted' }, 'The list comes from the master app (South African public holidays and the company days added there), so both apps match. ',
+    'Standard: the holiday\'s deliveries and every later weekday move on one day, and what runs out of week goes together on the last working day ',
+    '(Tuesday holiday: Monday stays, Tue → Wed, Wed → Thu, Thu + Fri on Friday; a Friday holiday goes to Thursday). ',
+    'Customers set to keep their schedule only lose the holiday\'s delivery. Choose per holiday below.'),
+  ...(weeks.size ? [...weeks.entries()].map(weekPanel) : [h('div', { class: 'panel empty' }, 'No public holidays in the next year.')]));
 }
 
 // ------------------------------------------------------------------------------------------------
