@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-10.1';
+const APP_VERSION = '2026-12-10.2';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1871,25 +1871,43 @@ function editProduct(p, items, after) {
 // Vehicles
 // ------------------------------------------------------------------------------------------------
 async function viewVehicles(main) {
-  const rows = await q(sb.from('vehicles').select('*').eq('branch_id', state.branchId).order('active', { ascending: false }).order('number'));
+  const [rows, drivers] = await Promise.all([
+    q(sb.from('vehicles').select('*').eq('branch_id', state.branchId).order('active', { ascending: false }).order('number')),
+    // Drivers from the master (Financials) app: active staff with job title Driver in this branch's company.
+    sb.rpc('fin_drivers', { p_branch_id: state.branchId }).then((r) => (r.error ? null : r.data || [])),
+  ]);
   const edit = (v) => {
     v = v || { number: (rows.reduce((m, r) => Math.max(m, r.number), 0) + 1), name: '', active: true };
-    const num = h('input', { type: 'number', min: 1, value: v.number }), name = h('input', { value: v.name }), desc = h('input', { value: v.description || '' });
+    const num = h('input', { type: 'number', min: 1, value: v.number }), desc = h('input', { value: v.description || '' });
     const active = h('input', { type: 'checkbox', checked: v.active });
-    dialog(v.id ? 'Edit vehicle' : 'New vehicle', h('div', { style: 'display:grid;gap:10px' }, h('div', { class: 'grid2' }, field('Number', num), field('Driver / name', name)),
+    const linked = drivers && drivers.find((d) => d.emp_no === v.driver_emp_no);
+    // A name that is not (or no longer) in the driver list stays selectable until a driver is picked.
+    const keep = drivers && v.name && !linked ? h('option', { value: '__keep', selected: true }, `${v.name} (not in the driver list)`) : null;
+    const name = drivers
+      ? h('select', {}, h('option', { value: '', disabled: true, hidden: true, selected: !v.name }, 'Choose a driver'), keep,
+        drivers.map((d) => h('option', { value: d.emp_no, selected: !!linked && d.emp_no === linked.emp_no }, d.name)))
+      : h('input', { value: v.name });
+    dialog(v.id ? 'Edit vehicle' : 'New vehicle', h('div', { style: 'display:grid;gap:10px' }, h('div', { class: 'grid2' }, field('Number', num), field('Driver', name)),
+      drivers ? h('div', { class: 'small muted' }, `${drivers.length} drivers from the master app (job title Driver, still employed).`)
+        : h('div', { class: 'small warntext' }, 'Could not read the driver list from the master app - type the name for now.'),
       field('Area', desc), h('label', { class: 'muted' }, active, ' active')),
     [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
-      const row = { number: Number(num.value), name: name.value.trim(), description: desc.value.trim() || null, active: active.checked };
-      if (!row.number || !row.name) throw new Error('Number and name are required');
+      const row = { number: Number(num.value), description: desc.value.trim() || null, active: active.checked };
+      if (!drivers) row.name = name.value.trim();
+      else if (name.value === '__keep') row.name = v.name;
+      else { const d = drivers.find((x) => x.emp_no === name.value); if (d) { row.name = d.name; row.driver_emp_no = d.emp_no; } }
+      if (!row.number || !row.name) throw new Error(drivers ? 'Choose the number and a driver' : 'Number and name are required');
       if (v.id) await q(sb.from('vehicles').update(row).eq('id', v.id)); else await q(sb.from('vehicles').insert({ ...row, branch_id: state.branchId }));
       toast('Saved'); renderTabKeepScroll();
     } }]);
   };
   main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Vehicles'), h('span', { class: 'spacer' }),
     h('button', { class: 'primary', onclick: () => edit(null) }, '+ New vehicle')),
-  h('div', { class: 'panel' }, rows.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, 'No.'), h('th', {}, 'Driver / name'), h('th', {}, 'Area'))),
+  h('div', { class: 'panel' }, rows.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', { class: 'num' }, 'No.'), h('th', {}, 'Driver'), h('th', {}, 'Area'))),
     h('tbody', {}, rows.map((v) => h('tr', { class: 'click', onclick: () => edit(v) }, h('td', { class: 'num' }, v.number),
-      h('td', {}, v.name, v.active ? null : h('span', { class: 'badge' }, 'inactive')), h('td', {}, v.description || '')))))
+      h('td', {}, v.name, v.active ? null : h('span', { class: 'badge' }, 'inactive'),
+        drivers && !drivers.some((d) => d.emp_no === v.driver_emp_no) ? h('span', { class: 'badge warn', title: 'Open it and choose the driver from the list' }, 'choose from driver list') : null),
+      h('td', {}, v.description || '')))))
     : h('div', { class: 'empty' }, 'No vehicles yet.')));
 }
 
