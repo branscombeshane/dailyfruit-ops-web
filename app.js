@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-11.1';
+const APP_VERSION = '2026-12-11.2';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -17,7 +17,7 @@ const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6
 const FREQ_LABEL = { once: 'Once off', weekly: 'Weekly', fortnightly: 'Fortnightly' };
 const TABS = [
   ['home', 'Dashboard'], ['customers', 'Customers and Ordering'], ['stock', 'Stock schedule'], ['products', 'Products'],
-  ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['holidays', 'Public holidays'], ['schools', 'Schools', 'schools'], ['staff', 'Users', 'admin'],
+  ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['invoicing', 'Invoicing'], ['holidays', 'Public holidays'], ['schools', 'Schools', 'schools'], ['staff', 'Users', 'admin'],
 ];
 
 const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, custFilter: '', custSort: 'name', custSearch: '', openLocs: new Set(), stockFrom: null, stockTo: null, prodFilter: 'active', prodSort: 'ordered', prodSearch: '' };
@@ -178,7 +178,7 @@ function renderTab() {
   const main = document.getElementById('main');
   if (!main) return;
   const view = { home: viewHome, schedule: viewSchedule, orders: viewCustomers, customers: viewCustomers, products: viewProducts,
-    vehicles: viewVehicles, holidays: viewHolidays, staff: viewStaff, stock: viewStock, schools: viewSchools }[state.tab] || viewHome;
+    vehicles: viewVehicles, holidays: viewHolidays, invoicing: viewInvoicing, staff: viewStaff, stock: viewStock, schools: viewSchools }[state.tab] || viewHome;
   // Refreshing the tab that is already on screen (after a save, another day/week, ...): keep the page as it is until the new
   // one is ready, with a small "Updating…" note, so it doesn't blank out and jump to the top (Shane, 5 Dec 2026). Only a
   // different tab starts from "Loading…".
@@ -1170,8 +1170,9 @@ function showCompany(k, box, o) {
   const invSplit = (a) => { const mine = live.filter((l) => l.account_id === a.id); const own = mine.filter((l) => l.own_invoice), shared = mine.filter((l) => !l.own_invoice);
     return { mine, own, shared, n: own.length + (shared.length ? 1 : 0) }; };
   const invText = (a) => { const v = invSplit(a); if (!v.mine.length) return 'no locations';
-    return `${v.n} invoice${v.n === 1 ? '' : 's'} a month` + (v.shared.length > 1 ? `, ${v.shared.length} locations on one` : '') + (v.own.length && v.shared.length ? ` + ${v.own.length} own` : ''); };
-  const totalInv = liveAccs.reduce((s2, a) => s2 + invSplit(a).n, 0);
+    return `${v.n} invoice${v.n === 1 ? '' : 's'} ${INV_PER[a.invoice_frequency] || 'a month'}` + (v.shared.length > 1 ? `, ${v.shared.length} locations on one` : '') + (v.own.length && v.shared.length ? ` + ${v.own.length} own` : ''); };
+  const freqSummary = () => { const by = {}; for (const a of liveAccs) by[a.invoice_frequency] = (by[a.invoice_frequency] || 0) + 1;
+    const keys = Object.keys(by); return keys.length === 1 ? invFreqLabel(keys[0]).toLowerCase() : INV_FREQ.filter(([f]) => by[f]).map(([f, l]) => `${by[f]} ${l.toLowerCase()}`).join(', '); };
   // After a change made from a window: reload, then open the same window again with fresh data.
   const redo = (win, kind, id) => async () => { if (win) win.close(); state.reopen = { co: c.id, kind, id }; await reload(); };
   const dayStrip = (r) => h('div', { class: 'wk' }, WEEKDAYS.map(([d, lab]) => {
@@ -1213,7 +1214,7 @@ function showCompany(k, box, o) {
     win = dialog(`Company · ${c.name}`, body, [{ label: 'Close' }]); win.classList.add('wide');
     put(body, info([
       ['Orders', k.trays ? `${Math.round(k.trays * 10) / 10} trays a week, ${money(k.value)} a week` : 'nothing running'],
-      ['Invoicing', `${c.invoicing === 'manual' ? 'by hand' : 'monthly'} · ${totalInv} invoice${totalInv === 1 ? '' : 's'} a month`],
+      ['Invoicing', liveAccs.length ? freqSummary() + (simple ? '' : ' (set per client)') : 'no clients yet'],
       ['VAT number', c.vat_number || '—'],
       ['Address (invoices)', [c.billing_line1, c.billing_line2, c.billing_city, c.billing_postcode].filter(Boolean).join(', ') || h('span', { class: 'warntext' }, 'none yet')],
       c.accounting_ref ? ['Accounting ID', c.accounting_ref] : null,
@@ -1233,7 +1234,7 @@ function showCompany(k, box, o) {
       ['Invoices and statements to', a.invoice_email || h('span', { class: 'warntext' }, 'no e-mail yet')],
       ['Contact number', a.phone || '—'],
       a.reference ? ['Reference on the invoice', a.reference] : null,
-      ['Invoices', mine.length ? invText(a) : 'none (no locations yet)'],
+      ['Invoiced', invFreqLabel(a.invoice_frequency) + ' · ' + (mine.length ? invText(a) : 'none (no locations yet)')],
       a.active ? null : ['Status', 'inactive']]),
     h('div', { class: 'btns wbtns' },
       h('button', { class: 'primary', onclick: () => editAccount(c, a, contacts, redo(win, 'acc', a.id)) }, 'Edit client'),
@@ -1311,7 +1312,7 @@ l.delivery_notes ? ['Delivery notes', h('span', { style: 'white-space:pre-line' 
       cols.push(h('div', { class: 'tcol' + (mine.some((l) => l.own_invoice) ? ' tsplit' : '') }, h('button', { type: 'button', class: 'tnode t-cl', onclick: () => openClient(a) },
         h('span', { class: 'tkind' }, 'Client'), h('b', {}, a.name),
         h('span', { class: 'tsub' }, a.invoice_email ? '🧾 ' + a.invoice_email : 'no invoice e-mail'), a.phone ? h('span', { class: 'tsub' }, '📞 ' + a.phone) : null,
-        h('span', { class: 'tsub' }, (() => { const v = invSplit(a); return v.mine.length ? `${v.n} invoice${v.n === 1 ? '' : 's'} a month` : 'no locations'; })())),
+        h('span', { class: 'tsub' }, (() => { const v = invSplit(a); return v.mine.length ? `${v.n} invoice${v.n === 1 ? '' : 's'} ${INV_PER[a.invoice_frequency] || 'a month'}` : 'no locations'; })())),
       ...clientBranches(a, shown),
       s && shown.length < mine.length ? h('div', { class: 'tsub tcenter' }, `${mine.length - shown.length} more not matching`) : off && !s ? h('div', { class: 'tsub tcenter' }, `+ ${off} inactive location${off === 1 ? '' : 's'}`) : null));
     }
@@ -1340,7 +1341,7 @@ l.delivery_notes ? ['Delivery notes', h('span', { style: 'white-space:pre-line' 
   tq.addEventListener('input', debounce(drawTree, 150));
   drawTree();
   box.replaceChildren(h('div', { class: 'detail' }, h('div', { class: 'panel' }, h('div', { class: 'head' }, 'How the ordering is set up',
-    h('span', { class: 'muted' }, `${liveAccs.length} client${liveAccs.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'} · ${totalInv} invoice${totalInv === 1 ? '' : 's'} a month`)),
+    h('span', { class: 'muted' }, `${liveAccs.length} client${liveAccs.length === 1 ? '' : 's'} · ${live.length} location${live.length === 1 ? '' : 's'} · invoiced ${liveAccs.length ? freqSummary() : '—'}`)),
   h('div', { class: 'tsearchbar' }, tq), treeBox)));
   // Re-open the window a change was made from.
   const r = state.reopen;
@@ -1499,6 +1500,7 @@ async function newCustomer(after) {
   const vatNo = h('input', { placeholder: 'empty if none' });
   const accName = h('input', { placeholder: 'empty = the company name' }), email = h('input', { type: 'email' }), phone = h('input', { type: 'tel', placeholder: 'e.g. 082 123 4567' });
   const b1 = h('input'), b2 = h('input'), bcity = h('input'), bpc = h('input');
+  const newFreq = invFreqSelect('monthly');
   const locName = h('input', { placeholder: 'e.g. Head office (empty = the company name)' });
   const a1 = h('input'), a2 = h('input'), city = h('input'), pc = h('input');
   const same = h('input', { type: 'checkbox', checked: true });
@@ -1511,7 +1513,7 @@ async function newCustomer(after) {
     field('Address (on the invoices)', b1), field('Address line 2', b2), h('div', { class: 'grid2' }, field('City', bcity), field('Postcode', bpc)),
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-cl' }, 'Client'), 'who gets the invoices (the company itself, or e.g. a department or person)'),
     h('div', { class: 'grid2' }, field('Client name (on the invoices)', accName), field('Contact number', phone)),
-    field('E-mail for invoices and statements', email),
+    h('div', { class: 'grid2' }, field('E-mail for invoices and statements', email), field('Invoiced', newFreq)),
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-lo' }, 'Location'), 'where we deliver'),
     field('Location name', locName), h('label', {}, same, ' Deliver to the company address'), otherAddr,
     ...os.nodes,
@@ -1532,7 +1534,7 @@ async function newCustomer(after) {
       vat_number: vatNo.value.trim() || null,
       billing_line1: b1.value.trim(), billing_line2: t(b2), billing_city: t(bcity), billing_postcode: t(bpc) }).select('*').single());
     const acc = await q(sb.from('accounts').insert({ branch_id: bid, company_id: co.id, name: accName.value.trim() || n,
-      invoice_email: invEmail, phone: phone.value.trim() || null }).select('id').single());
+      invoice_email: invEmail, phone: phone.value.trim() || null, invoice_frequency: newFreq.value }).select('id').single());
     const loc = await q(sb.from('locations').insert({ branch_id: bid, company_id: co.id, account_id: acc.id, name: locName.value.trim() || n, ...addr }).select('id').single());
     if (lines) {
       try { await os.save(bid, loc.id, lines); }
@@ -1544,18 +1546,18 @@ async function newCustomer(after) {
 
 function editCompany(c, after) {
   const name = h('input', { value: c.name, required: true });
-  const inv = h('select', {}, h('option', { value: 'monthly', selected: c.invoicing === 'monthly' }, 'Monthly'), h('option', { value: 'manual', selected: c.invoicing === 'manual' }, 'By hand'));
   const vatNo = h('input', { value: c.vat_number || '', placeholder: 'empty if none' });
   const l1 = h('input', { value: c.billing_line1 || '' }), l2 = h('input', { value: c.billing_line2 || '' });
   const city = h('input', { value: c.billing_city || '' }), pc = h('input', { value: c.billing_postcode || '' });
   const active = h('input', { type: 'checkbox', checked: c.active });
   dialog('Edit company', h('div', { style: 'display:grid;gap:10px' }, field('Name', name),
-    h('div', { class: 'grid2' }, field('Invoicing', inv), field('VAT number', vatNo)),
+    field('VAT number', vatNo),
+    h('div', { class: 'small muted' }, 'How often invoices go out is set per client (Edit client).'),
     field('Address (on the invoices)', l1), field('Address line 2', l2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
     h('label', { class: 'muted' }, active, ' active')),
   [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim()) throw new Error('Name is required');
-    await q(sb.from('companies').update({ name: name.value.trim(), invoicing: inv.value,
+    await q(sb.from('companies').update({ name: name.value.trim(),
       vat_number: vatNo.value.trim() || null,
       billing_line1: l1.value.trim() || null, billing_line2: l2.value.trim() || null, billing_city: city.value.trim() || null, billing_postcode: pc.value.trim() || null, active: active.checked }).eq('id', c.id));
     toast('Saved'); await after(c.id);
@@ -1581,6 +1583,7 @@ function editAccount(company, a, contacts, after) {
   const email = h('input', { value: a.invoice_email || '', placeholder: 'several: separate with commas' });
   const ref = h('input', { value: a.reference || '', placeholder: 'cost centre / PO number (optional)' });
   const phone = h('input', { type: 'tel', value: a.phone || '', placeholder: 'e.g. 082 123 4567' });
+  const freq = invFreqSelect(a.invoice_frequency || 'monthly');
   const active = h('input', { type: 'checkbox', checked: a.active });
   // Delete (admins, Shane 8 Dec 2026): only a client with no locations at all, so no order or delivery history is lost.
   const del = a.id && isAdmin() ? [{ label: 'Delete client', class: 'danger', run: async () => {
@@ -1597,12 +1600,13 @@ function editAccount(company, a, contacts, after) {
     h('div', { class: 'muted small' }, `A client of ${company.name} gets their own invoices and statement.`),
     h('div', { class: 'grid2' }, field('Client name (on the invoice and statement)', name), field('Contact number', phone)),
     h('div', { class: 'grid2' }, field('Invoices and statements e-mailed to', email), field('Reference on the invoice', ref)),
-    h('div', { class: 'small muted' }, 'Its locations are lines on one monthly invoice. A location that needs its own invoice: tick "Own invoice" on that location.'),
+    field('Invoiced', freq),
+    h('div', { class: 'small muted' }, 'Its locations are lines on one invoice (every delivery day, weekly Monday to Sunday, or monthly). A location that needs its own invoice: tick "Own invoice" on that location.'),
     h('label', { class: 'muted' }, active, ' active')),
   [...del, { label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
     if (!name.value.trim()) throw new Error('Give the client a name');
     const row = { name: name.value.trim(), invoice_email: checkInvoiceEmails(email.value), phone: phone.value.trim() || null, reference: ref.value.trim() || null,
-      active: active.checked };
+      invoice_frequency: freq.value, active: active.checked };
     if (a.id) await q(sb.from('accounts').update(row).eq('id', a.id));
     else await q(sb.from('accounts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
     toast('Client saved'); await after();
@@ -1619,7 +1623,7 @@ async function editLocation(company, l, accounts, contacts, after) {
   const acc = h('select', {}, accs.length === 1 ? null : h('option', { value: '', disabled: true, hidden: true, selected: !accs.some((a) => a.id === l.account_id) }, '— choose —'),
     accs.map((a) => h('option', { value: a.id, selected: a.id === l.account_id || accs.length === 1 }, a.name)));
   const active = h('input', { type: 'checkbox', checked: l.active });
-  const ownInv = h('select', {}, h('option', { value: 'no', selected: !l.own_invoice }, 'A line on the client\'s monthly invoice'),
+  const ownInv = h('select', {}, h('option', { value: 'no', selected: !l.own_invoice }, 'A line on the client\'s invoice'),
     h('option', { value: 'yes', selected: !!l.own_invoice }, 'Its own invoice'));
   const holMode = h('select', {}, h('option', { value: 'move', selected: l.holiday_mode !== 'cancel' }, 'Move with the standard (e.g. Tue holiday: Tue → Wed, Wed → Thu, Thu + Fri on Fri)'),
     h('option', { value: 'cancel', selected: l.holiday_mode === 'cancel' }, 'Keep the normal schedule: only cancel the holiday\'s delivery'));
@@ -2074,6 +2078,157 @@ async function viewHolidays(main) {
     '(Tuesday holiday: Monday stays, Tue → Wed, Wed → Thu, Thu + Fri on Friday; a Friday holiday goes to Thursday). ',
     'Customers set to keep their schedule only lose the holiday\'s delivery. Choose per holiday below.'),
   ...(weeks.size ? [...weeks.entries()].map(weekPanel) : [h('div', { class: 'panel empty' }, 'No public holidays in the next year.')]));
+}
+
+// ------------------------------------------------------------------------------------------------
+// Invoicing (Shane, 11 Dec 2026). Each client is invoiced every delivery day, weekly (Mon–Sun), monthly or by hand
+// (accounts.invoice_frequency); the database groups the deliveries not invoiced yet into the invoices they become
+// (public.invoices_due / invoice_lines_due). Invoices will go to Sage; until 1 March 2027 Creator / Books still makes them,
+// so this page is a preview and sends nothing.
+// ------------------------------------------------------------------------------------------------
+const INV_FREQ = [['daily', 'Every delivery day'], ['weekly', 'Weekly (Mon–Sun)'], ['monthly', 'Monthly'], ['manual', 'By hand']];
+const invFreqLabel = (f) => (INV_FREQ.find((x) => x[0] === f) || [f, f])[1];
+const INV_PER = { daily: 'each delivery day', weekly: 'a week', monthly: 'a month', manual: 'a month, by hand' };
+const invMonth = (iso) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-ZA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
+const invPeriod = (r) => r.frequency === 'daily' ? shortDay(r.period_from)
+  : r.frequency === 'weekly' ? `${shortDay(r.period_from)} – ${shortDay(r.period_to)}` : invMonth(r.period_from);
+const invFreqSelect = (value) => h('select', {}, INV_FREQ.map(([v, l]) => h('option', { value: v, selected: v === value }, l)));
+
+// One invoice to be: who, where it goes, every delivery on it, totals.
+async function invoicePreview(r, after) {
+  const body = h('div', {}, loading());
+  const dlg = dialog(`Invoice · ${r.account_name || r.location_name} · ${invPeriod(r)}`, body, [{ label: 'Close' }]); dlg.classList.add('wide');
+  try {
+    const [lines, co] = await Promise.all([
+      qAll(() => sb.from('invoice_lines_due').select('delivery_id,delivery_date,location_id,location_name,product_name,vat_type,quantity,unit_price,amount_excl,vat')
+        .eq('branch_id', r.branch_id).eq('invoice_key', r.invoice_key).eq('period_from', r.period_from).order('delivery_date').order('location_name').order('product_name')),
+      q(sb.from('companies').select('name,vat_number,billing_line1,billing_line2,billing_city,billing_postcode').eq('id', r.company_id).single()),
+    ]);
+    const addr = [co.billing_line1, co.billing_line2, co.billing_city, co.billing_postcode].filter(Boolean).join(', ');
+    const many = new Set(lines.map((l) => l.location_id)).size > 1;
+    const sum = (k) => lines.reduce((s, l) => s + Number(l[k] || 0), 0);
+    const freq = invFreqSelect(r.frequency), saved = h('span', { class: 'muted small' });
+    freq.addEventListener('change', async () => {
+      saved.textContent = 'Saving…'; freq.disabled = true;
+      try { await q(sb.from('accounts').update({ invoice_frequency: freq.value }).eq('id', r.account_id)); dlg.close(); toast(`${r.account_name}: invoiced ${INV_PER[freq.value]}`); await after(); }
+      catch (err) { fail(err); saved.textContent = ''; freq.disabled = false; }
+    });
+    body.replaceChildren(
+      h('div', { class: 'winfo' },
+        h('div', {}, h('span', { class: 'muted' }, 'Company: '), co.name, co.vat_number ? ` · VAT ${co.vat_number}` : ''),
+        h('div', {}, h('span', { class: 'muted' }, 'Address: '), addr || h('span', { class: 'warntext' }, 'none yet (Customers → Edit company)')),
+        r.account_id ? h('div', {}, h('span', { class: 'muted' }, 'Client: '), r.account_name, r.location_id ? ` · ${r.location_name} (its own invoice)` : '')
+          : h('div', { class: 'warntext' }, `${r.location_name} has no client: Customers → the location → Edit location`),
+        h('div', {}, h('span', { class: 'muted' }, 'E-mailed to: '), r.invoice_email || h('span', { class: 'warntext' }, 'no e-mail yet')),
+        r.reference ? h('div', {}, h('span', { class: 'muted' }, 'Reference: '), r.reference) : null,
+        h('div', {}, h('span', { class: 'muted' }, 'Period: '), invPeriod(r), ` · can be made from ${shortDay(r.ready_on)}`),
+        r.account_id ? h('div', {}, h('span', { class: 'muted' }, 'Invoiced: '), freq, ' ', saved) : null),
+      h('div', { class: 'tablewrap' }, h('table', { class: 'invlines' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Delivered'), many ? h('th', {}, 'Location') : null, h('th', {}, 'Product'),
+          h('th', { class: 'num' }, 'Qty'), h('th', { class: 'num' }, 'Price'), h('th', { class: 'num' }, 'Excl. VAT'), h('th', { class: 'num' }, 'VAT'))),
+        h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, shortDay(l.delivery_date)), many ? h('td', {}, l.location_name) : null,
+          h('td', {}, l.product_name), h('td', { class: 'num' }, l.quantity), h('td', { class: 'num' }, money(l.unit_price)),
+          h('td', { class: 'num' }, money(l.amount_excl)), h('td', { class: 'num' }, Number(l.vat) ? money(l.vat) : '–')))),
+        h('tfoot', {},
+          h('tr', {}, h('th', { colspan: many ? 5 : 4 }, `${lines.length} line${lines.length === 1 ? '' : 's'}`), h('th', { class: 'num' }, money(sum('amount_excl'))), h('th', { class: 'num' }, money(sum('vat')))),
+          h('tr', {}, h('th', { colspan: many ? 6 : 5 }, 'Total incl. VAT'), h('th', { class: 'num' }, money(sum('amount_excl') + sum('vat'))))))),
+      h('div', { class: 'small muted', style: 'margin-top:8px' }, 'Prices are excluding VAT; VAT 15% on VAT-inclusive products, zero-rated products none. Skipped deliveries are not on it.'));
+  } catch (err) { body.replaceChildren(h('div', { class: 'warntext' }, err.message || String(err))); }
+}
+
+async function viewInvoicing(main) {
+  const today = isoToday();
+  const mode = state.invMode || 'ready';
+  const [due, accs, noClient] = await Promise.all([
+    qAll(() => { const x = sb.from('invoices_due').select('*').eq('branch_id', state.branchId);
+      return (mode === 'ready' ? x.lte('ready_on', today) : x.gt('ready_on', today)).order('ready_on').order('company_name').order('account_name'); }),
+    qAll(() => sb.from('accounts').select('id,name,invoice_frequency,invoice_email,companies(name)').eq('branch_id', state.branchId).eq('active', true).order('name')),
+    qAll(() => sb.from('locations').select('id,name,companies(name)').eq('branch_id', state.branchId).eq('active', true).is('account_id', null).order('name')),
+  ]);
+  const reload = () => renderTab();
+  const coName = (a) => (a.companies && a.companies.name) || '';
+
+  // Clients per frequency: tap a tile to see them and change how often each is invoiced.
+  const freqDialog = (f) => {
+    const list = accs.filter((a) => a.invoice_frequency === f).sort((a, b) => coName(a).localeCompare(coName(b)) || a.name.localeCompare(b.name));
+    const search = h('input', { type: 'search', placeholder: 'Search clients' });
+    const tb = h('tbody');
+    const draw = () => {
+      const s = search.value.trim().toLowerCase();
+      tb.replaceChildren(...list.filter((a) => !s || `${coName(a)} ${a.name}`.toLowerCase().includes(s)).slice(0, 300).map((a) => {
+        const sel = invFreqSelect(a.invoice_frequency), st = h('span', { class: 'muted small' });
+        sel.addEventListener('change', async () => {
+          st.textContent = 'Saving…'; sel.disabled = true;
+          try { await q(sb.from('accounts').update({ invoice_frequency: sel.value }).eq('id', a.id)); a.invoice_frequency = sel.value; st.textContent = 'saved'; changed = true; }
+          catch (err) { fail(err); st.textContent = ''; } finally { sel.disabled = false; }
+        });
+        return h('tr', {}, h('td', {}, coName(a)), h('td', {}, a.name), h('td', {}, sel, ' ', st));
+      }));
+    };
+    let changed = false;
+    search.addEventListener('input', debounce(draw, 150));
+    const dlg = dialog(`${invFreqLabel(f)} (${list.length} client${list.length === 1 ? '' : 's'})`, h('div', {},
+      h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Change how often a client is invoiced here or in Customers → the client → Edit client. Deliveries not invoiced yet follow the new choice.'),
+      list.length > 8 ? h('div', { style: 'margin-bottom:8px' }, search) : '',
+      list.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Company'), h('th', {}, 'Client'), h('th', {}, 'Invoiced'))), tb) : h('div', { class: 'muted' }, 'No clients.')),
+    [{ label: 'Close' }]);
+    dlg.classList.add('wide');
+    dlg.addEventListener('close', () => { if (changed) reload(); });
+    draw();
+  };
+  const noClientDialog = () => dialog(`Locations without a client (${noClient.length})`, h('div', {},
+    h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Their deliveries cannot be invoiced to anyone. Customers → the location → Edit location → choose its client.'),
+    h('table', {}, h('tbody', {}, noClient.map((l) => h('tr', {}, h('td', {}, coName(l)), h('td', {}, l.name)))))), [{ label: 'Close' }]);
+  const noEmail = accs.filter((a) => !a.invoice_email);
+  const noEmailDialog = () => dialog(`Clients with no invoice e-mail (${noEmail.length})`, h('div', {},
+    h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Customers → the client → Edit client → "Invoices and statements e-mailed to".'),
+    h('table', {}, h('tbody', {}, noEmail.map((a) => h('tr', {}, h('td', {}, coName(a)), h('td', {}, a.name)))))), [{ label: 'Close' }]);
+
+  const count = (f) => accs.filter((a) => a.invoice_frequency === f).length;
+  const tiles = h('div', { class: 'tiles' }, INV_FREQ.map(([f, l]) => tile(l, count(f), () => freqDialog(f))),
+    noClient.length ? tile('Locations without a client', noClient.length, noClientDialog, 'warn') : null,
+    noEmail.length ? tile('Clients with no invoice e-mail', noEmail.length, noEmailDialog, 'warn') : null);
+
+  const fFilter = state.invFreq || '';
+  const search = h('input', { type: 'search', placeholder: 'Search company or client', value: state.invSearch || '' });
+  const modeBtn = (m, label) => h('button', { class: m === mode ? 'primary' : '', onclick: () => { state.invMode = m; renderTab(); } }, label);
+  const fBtn = (f, label) => h('button', { class: f === fFilter ? 'primary' : '', onclick: () => { state.invFreq = f; draw(); fbar.querySelectorAll('button').forEach((b) => b.classList.toggle('primary', b.dataset.f === f)); } }, label);
+  const fbar = h('span', { class: 'seg' }, [['', 'All'], ['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['manual', 'By hand']].map(([f, l]) => { const b = fBtn(f, l); b.dataset.f = f; return b; }));
+  const box = h('div');
+  const draw = () => {
+    state.invSearch = search.value;
+    const s = search.value.trim().toLowerCase(), f = state.invFreq || '';
+    const rows = due.filter((r) => (!f || r.frequency === f) && (!s || `${r.company_name} ${r.account_name || ''} ${r.location_name || ''}`.toLowerCase().includes(s)));
+    const total = rows.reduce((t, r) => t + Number(r.total_incl), 0);
+    const flags = (r) => [!r.account_id ? h('span', { class: 'badge warn' }, 'no client') : null,
+      r.account_id && !r.invoice_email ? h('span', { class: 'badge warn' }, 'no e-mail') : null,
+      !r.has_address ? h('span', { class: 'badge warn' }, 'no address') : null];
+    const SHOW = 400;
+    box.replaceChildren(h('div', { class: 'panel' },
+      h('div', { class: 'head' }, mode === 'ready' ? 'Ready to invoice' : 'Coming up (period still running)', h('span', { class: 'spacer' }),
+        h('span', { class: 'muted' }, `${rows.length} invoice${rows.length === 1 ? '' : 's'} · ${money(total)} incl. VAT`)),
+      rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'invtable' },
+        h('thead', {}, h('tr', {}, h('th', {}, mode === 'ready' ? 'Ready since' : 'Ready on'), h('th', {}, 'Company · client'), h('th', {}, 'Period'),
+          h('th', { class: 'num hide-sm' }, 'Deliveries'), h('th', { class: 'num hide-sm' }, 'Excl. VAT'), h('th', { class: 'num' }, 'Total'))),
+        h('tbody', {}, rows.slice(0, SHOW).map((r) => h('tr', { class: 'click', onclick: () => invoicePreview(r, reload) },
+          h('td', {}, shortDay(r.ready_on)),
+          h('td', {}, h('b', {}, r.company_name), h('div', { class: 'muted small' }, r.account_id ? r.account_name : r.location_name, r.account_id && r.location_id ? ` · ${r.location_name} (own invoice)` : '',
+            r.locations > 1 ? ` · ${r.locations} locations` : ''), ...flags(r)),
+          h('td', {}, invPeriod(r), h('div', { class: 'muted small' }, invFreqLabel(r.frequency))),
+          h('td', { class: 'num hide-sm' }, r.deliveries), h('td', { class: 'num hide-sm' }, money(r.total_excl)), h('td', { class: 'num' }, money(r.total_incl))))))) 
+        : h('div', { class: 'empty' }, mode === 'ready' ? 'Nothing ready to invoice.' : 'Nothing coming up.'),
+      rows.length > SHOW ? h('div', { class: 'muted small pad0' }, `Showing the first ${SHOW}: search or filter to see the rest.`) : null));
+  };
+  search.addEventListener('input', debounce(draw, 150));
+  main.replaceChildren(
+    h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Invoicing'), h('span', { class: 'seg' }, modeBtn('ready', 'Ready to invoice'), modeBtn('coming', 'Coming up'))),
+    h('div', { class: 'help muted' }, 'Preview only: until 1 March 2027 Zoho Creator / Books still makes the invoices, so nothing here is sent to Sage yet and ',
+      'every delivery since 1 December still counts as not invoiced. Each client is invoiced every delivery day, weekly (Monday to Sunday, ready the Monday after), ',
+      'monthly (ready on the 1st) or by hand. A location with its own invoice gets one at its client\'s frequency. Tap an invoice to see its lines.'),
+    tiles,
+    h('div', { class: 'toolbar' }, fbar, h('span', { class: 'spacer' }), search),
+    box);
+  draw();
 }
 
 // ------------------------------------------------------------------------------------------------
