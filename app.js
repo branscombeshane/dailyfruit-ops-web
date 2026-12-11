@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-11.3';
+const APP_VERSION = '2026-12-11.4';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -159,18 +159,19 @@ function renderShell() {
     h('button', { class: state.tab === key ? 'active' : '', 'data-tab': key, onclick: () => {
 goTab(key); } }, label)));
   const main = h('main', { id: 'main' });
-  mount(h('div', {}, h('header', {}, h('div', { class: 'brand' }, h('img', { src: 'icons/daily-fruit-logo.png?v=1', alt: 'Daily Fruit', onload: () => fitNav() }), 'Trays'), nav,
+  mount(h('div', { class: 'shell' }, h('header', {}, h('div', { class: 'brand' }, h('img', { src: 'icons/daily-fruit-logo.png?v=1', alt: 'Daily Fruit', onload: () => fitNav() }), 'Trays'), nav,
     h('div', { class: 'who' }, branchSel, h('span', { class: 'hide-sm' }, state.me.full_name), h('button', { onclick: () => sb.auth.signOut() }, 'Sign out'))), main));
   fitNav();
   renderTab();
 }
 
-// Top menu: one line next to the logo when it fits, else its own (wrapping) row - never a scroll bar. Phones keep the swipe row.
+// Menu: a column on the left above 1000 px (CSS). 701-1000 px: one line next to the logo when it fits, else its own
+// (wrapping) row - never a scroll bar. Phones keep the swipe row.
 function fitNav() {
   const header = document.querySelector('header'), nav = header && header.querySelector('nav');
   if (!nav) return;
   header.classList.remove('navrow');
-  if (window.innerWidth > 700 && nav.scrollWidth > nav.clientWidth + 1) header.classList.add('navrow');
+  if (window.innerWidth > 700 && window.innerWidth <= 1000 && nav.scrollWidth > nav.clientWidth + 1) header.classList.add('navrow');
 }
 window.addEventListener('resize', () => fitNav());
 
