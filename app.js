@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-11.2b';
+const APP_VERSION = '2026-12-11.2c';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -16,7 +16,7 @@ const LINK_TYPE = new URLSearchParams(location.hash.replace(/^#/, '')).get('type
 const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
 const FREQ_LABEL = { once: 'Once off', weekly: 'Weekly', fortnightly: 'Fortnightly' };
 const TABS = [
-  ['home', 'Dashboard'], ['customers', 'Customers and Ordering'], ['stock', 'Stock schedule'], ['products', 'Products'],
+  ['home', 'Dashboard'], ['customers', 'Customers & Ordering'], ['stock', 'Stock schedule'], ['products', 'Products'],
   ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['invoicing', 'Invoicing'], ['holidays', 'Public holidays'], ['schools', 'Schools', 'schools'], ['staff', 'Users', 'admin'],
 ];
 
@@ -159,10 +159,20 @@ function renderShell() {
     h('button', { class: state.tab === key ? 'active' : '', 'data-tab': key, onclick: () => {
 goTab(key); } }, label)));
   const main = h('main', { id: 'main' });
-  mount(h('div', {}, h('header', {}, h('div', { class: 'brand' }, h('img', { src: 'icons/daily-fruit-logo.png?v=1', alt: 'Daily Fruit' }), 'Trays'), nav,
+  mount(h('div', {}, h('header', {}, h('div', { class: 'brand' }, h('img', { src: 'icons/daily-fruit-logo.png?v=1', alt: 'Daily Fruit', onload: () => fitNav() }), 'Trays'), nav,
     h('div', { class: 'who' }, branchSel, h('span', { class: 'hide-sm' }, state.me.full_name), h('button', { onclick: () => sb.auth.signOut() }, 'Sign out'))), main));
+  fitNav();
   renderTab();
 }
+
+// Top menu: one line next to the logo when it fits, else its own (wrapping) row - never a scroll bar. Phones keep the swipe row.
+function fitNav() {
+  const header = document.querySelector('header'), nav = header && header.querySelector('nav');
+  if (!nav) return;
+  header.classList.remove('navrow');
+  if (window.innerWidth > 700 && nav.scrollWidth > nav.clientWidth + 1) header.classList.add('navrow');
+}
+window.addEventListener('resize', () => fitNav());
 
 // Switch tab from code (tiles, links) the same way the menu does.
 function goTab(key) {

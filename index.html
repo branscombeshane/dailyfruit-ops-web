@@ -32,13 +32,19 @@
   button:disabled { opacity: .5; cursor: default; }
   input, select, textarea { border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; background: #fff; }
   input:focus, select:focus, textarea:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
-  header { display: flex; align-items: center; gap: 16px; padding: 0 20px; height: 56px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
+  header { display: flex; align-items: center; gap: 12px; padding: 0 20px; height: 56px; background: var(--panel); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
   header .brand { display: flex; align-items: center; gap: 8px; white-space: nowrap; font-weight: 600; color: var(--muted); }
   header .brand img { height: 30px; width: auto; display: block; }
   .login .logo { display: block; width: 100%; max-width: 320px; margin: 0 auto 18px; }
   .login h2 { font-size: 15px; text-align: center; color: var(--muted); font-weight: 600; margin: 0 0 18px; }
-  nav { display: flex; gap: 2px; flex: 1; overflow-x: auto; }
-  nav button { white-space: nowrap; border: none; background: none; padding: 18px 12px; border-radius: 0; border-bottom: 3px solid transparent; color: var(--muted); }
+  nav { display: flex; gap: 0; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+  nav::-webkit-scrollbar { display: none; }
+  nav button { white-space: nowrap; border: none; background: none; padding: 18px 7px; border-radius: 0; border-bottom: 3px solid transparent; color: var(--muted); }
+  /* Menu too wide for one line (set by fitNav in app.js): it gets its own row and wraps, so every tab is visible. */
+  header.navrow { flex-wrap: wrap; height: auto; row-gap: 0; padding-top: 8px; }
+  header.navrow .who { margin-left: auto; }
+  header.navrow nav { order: 10; flex-basis: 100%; flex-wrap: wrap; overflow: visible; margin: 0 -11px; }
+  header.navrow nav button { padding: 12px 8px; }
   nav button.active { color: var(--ink); border-bottom-color: var(--brand); font-weight: 600; }
   header .who { color: var(--muted); white-space: nowrap; display: flex; gap: 10px; align-items: center; }
   main { padding: 20px 20px 90px; max-width: 1400px; margin: 0 auto; }
@@ -487,7 +493,7 @@
   table.week td.click:hover { background: var(--brand-soft); }
   table.week th.today { color: var(--brand); }
   details.fruit > summary { cursor: pointer; }
-  .panel[data-veh] { scroll-margin-top: 70px; }
+  .panel[data-veh] { scroll-margin-top: 100px; }
   details.runs > summary { padding: 10px 14px; cursor: pointer; color: var(--brand); font-weight: 600; }
   details.runs[open] > summary { border-bottom: 1px solid var(--line); }
   @media (max-width: 900px) { .custcols { grid-template-columns: 1fr; } .custcols > .panel:first-child { position: static; max-height: 50vh; } .cols { grid-template-columns: 1fr; } .plan { grid-template-columns: 1fr; } .plan .unalloc details.truck { position: static; max-height: none; } }
