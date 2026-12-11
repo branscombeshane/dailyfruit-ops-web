@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-11.2';
+const APP_VERSION = '2026-12-11.2b';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -831,13 +831,15 @@ async function viewHome(main) {
 }
 
 // All rows of a query, 1,000 at a time (the API returns at most 1,000 per request).
+// Every row of a list. The server sends at most 1000 rows per request: after a full first page the next pages are asked for
+// 3 at a time instead of one after another (each request is ~0.25-0.5 s from South Africa; Shane, 11 Dec 2026: pages slow).
 async function qAll(make) {
-  const out = [];
-  for (let from = 0; ; from += 1000) {
-    const page = await q(make().range(from, from + 999));
-    out.push(...page);
-    if (page.length < 1000) return out;
+  const out = await q(make().range(0, 999));
+  for (let from = 1000; out.length === from; from += 3000) {
+    const pages = await Promise.all([0, 1, 2].map((i) => q(make().range(from + i * 1000, from + i * 1000 + 999))));
+    for (const page of pages) { out.push(...page); if (page.length < 1000) return out; }
   }
+  return out;
 }
 
 // Monthly sales bars (SVG). One series; the current month shows delivered (solid) and still scheduled (hatched).
