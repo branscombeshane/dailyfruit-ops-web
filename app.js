@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-10.5';
+const APP_VERSION = '2026-12-11.1';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -2050,21 +2050,20 @@ async function viewHolidays(main) {
   const weekPanel = ([wk, list]) => {
     const map = holidayMap(list, wk, false), lines = holidayMoveLines(map), first = list[0];
     const scheduled = wk < horizon;
+    const stat = (n, label, title) => h('button', { class: 'holstat' + (n ? '' : ' zero'), onclick: () => changesDialog(wk, `${title} — week of ${shortDay(wk)}`) }, h('b', {}, n), ' ', label);
     return h('div', { class: 'panel holweek' },
-      h('div', { class: 'head' }, 'Week of ', shortDay(wk)),
-      list.map((x) => {
-        const status = h('span');
-        const sel = h('select', { onchange: () => setMode(x, sel, status) }, HOL_MODES.map(([v, label]) => h('option', { value: v, selected: x.mode === v }, label)));
-        return h('div', { class: 'holrow' }, h('div', {}, h('b', {}, shortDay(x.holiday_date)), ' ', x.name,
-          x.mode_set_by ? h('span', { class: 'muted small' }, ` · set by ${x.mode_set_by}`) : null), h('div', {}, sel, status));
-      }),
-      lines.length ? h('div', { class: 'small', style: 'margin-top:6px' }, h('b', {}, 'What happens: '), lines.join('; ')) : null,
-      list.some((x) => x.mode !== 'normal') && keep.length ? h('div', { class: 'small muted' }, `${keep.length} customer${keep.length === 1 ? '' : 's'} keep their schedule: only the holiday's delivery is cancelled.`) : null,
-      h('div', { class: 'tiles', style: 'margin-top:8px' },
-        tile('Moved', first.moved, () => changesDialog(wk, `Moved — week of ${shortDay(wk)}`)),
-        tile('Cancelled', first.cancelled, () => changesDialog(wk, `Cancelled — week of ${shortDay(wk)}`)),
-        tile('Keep their schedule', keep.length, keepDialog)),
-      scheduled ? null : h('div', { class: 'small muted' }, 'Not scheduled yet: the deliveries are moved by themselves when the schedule reaches this week.'));
+      h('div', { class: 'head' }, 'Week of ', shortDay(wk), h('span', { class: 'spacer' }),
+        scheduled ? [stat(first.moved, 'moved', 'Moved'), stat(first.cancelled, 'cancelled', 'Cancelled')] : h('span', { class: 'muted small' }, 'not scheduled yet')),
+      h('div', { class: 'holbody' },
+        list.map((x) => {
+          const status = h('span');
+          const sel = h('select', { onchange: () => setMode(x, sel, status) }, HOL_MODES.map(([v, label]) => h('option', { value: v, selected: x.mode === v }, label)));
+          return h('div', { class: 'holrow' }, h('div', {}, h('b', {}, shortDay(x.holiday_date)), h('span', { class: 'holname' }, x.name),
+            x.mode_set_by ? h('div', { class: 'muted small' }, `set by ${x.mode_set_by}`) : null), h('div', {}, sel, status));
+        }),
+        lines.length ? h('div', { class: 'holwhat' }, h('div', { class: 'muted small' }, 'What happens'), h('ul', {}, lines.map((t) => h('li', {}, t)))) : null,
+        list.some((x) => x.mode !== 'normal') && keep.length ? h('div', { class: 'small muted' }, `${keep.length} customer${keep.length === 1 ? '' : 's'} keep their schedule: only the holiday's delivery is cancelled.`) : null,
+        scheduled ? null : h('div', { class: 'small muted' }, 'The deliveries are moved by themselves when the schedule reaches this week.')));
   };
 
   main.replaceChildren(h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Public holidays'), h('span', { class: 'spacer' }),

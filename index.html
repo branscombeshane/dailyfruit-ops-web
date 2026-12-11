@@ -523,8 +523,17 @@
     dialog .dbody { padding: 12px; }
   }
 .holnote { background:#fff8e1; border-left:4px solid #f0b400; padding:8px 10px; cursor:pointer; }
-  .holweek .holrow { padding-left:4px; display:flex; flex-wrap:wrap; gap:8px; justify-content:space-between; align-items:center; padding:6px 0; border-bottom:1px solid #eee; }
-  .holweek .holrow select { max-width:100%; }
+  .holweek .holbody { padding: 4px 14px 12px; display: grid; gap: 10px; }
+  .holweek .holrow { display: flex; flex-wrap: wrap; gap: 8px 16px; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid #eee; }
+  .holweek .holname { margin-left: 8px; }
+  .holweek .holrow select { max-width: 100%; }
+  .holweek .holwhat { background: #f7f8f6; border-radius: 8px; padding: 8px 12px; }
+  .holweek .holwhat ul { margin: 4px 0 0; padding-left: 18px; }
+  .holweek .holwhat li { margin: 2px 0; }
+  .holweek > .head { flex-wrap: wrap; }
+  .holweek .holstat { white-space: nowrap; font-weight: 400; padding: 3px 10px; border-radius: 999px; background: #eef5ee; border: 1px solid #cfe3cf; }
+  .holweek .holstat.zero { background: #fff; border-color: var(--line); color: var(--muted); }
+  .holweek .holstat b { font-weight: 700; }
   .stop .locnote { white-space: pre-line; font-size: .85em; background: #fff8e1; border-left: 3px solid #f0b400; padding: 3px 6px; margin: 3px 0; border-radius: 3px; }
 </style>
 </head>
