@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-11.4';
+const APP_VERSION = '2026-12-14.1';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -691,12 +691,14 @@ async function viewHome(main) {
   const b = state.branchId;
   const monthLabel = (first) => new Date(first + 'T12:00:00Z').toLocaleDateString('en-ZA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
   const shortMonth = (first) => new Date(first + 'T12:00:00Z').toLocaleDateString('en-ZA', { month: 'short', timeZone: 'UTC' });
-  const [totals, custs, prods, changes, lines] = await Promise.all([
+  const [totals, custs, prods, changes, lines, overdueInv] = await Promise.all([
     qAll(() => sb.from('daily_totals').select('*').eq('branch_id', b).gte('delivery_date', chartStart).lte('delivery_date', mEnd).order('delivery_date')),
     q(sb.rpc('sales_by_customer', { p_branch: b, p_from: mStart, p_to: mEnd })),
     q(sb.rpc('sales_by_product', { p_branch: b, p_from: mStart, p_to: mEnd })),
     q(sb.rpc('customer_changes', { p_branch: b, p_from: mStart, p_to: mEnd })),
     qAll(() => sb.from('order_lines_view').select('*').eq('branch_id', b).eq('is_current', true).order('start_date')),
+    // Invoices past their invoice day with deliveries on no Sage document (Shane: no order may go uninvoiced).
+    qAll(() => sb.from('invoices_due').select('invoice_key,period_from,open_incl,first_open').eq('branch_id', b).gt('open_deliveries', 0).lt('ready_on', today).order('invoice_key').order('period_from')).catch(() => []),
   ]);
   const sum = (list, k) => list.reduce((s2, t) => s2 + Number(t[k] || 0), 0);
   const inRange = (from, to) => totals.filter((t) => t.delivery_date >= from && t.delivery_date <= to);
@@ -832,6 +834,10 @@ async function viewHome(main) {
       h('b', { class: 'monthname' }, monthLabel(mStart)), h('button', { onclick: () => goMonth(1) }, '›'),
       isCurrent ? null : h('button', { onclick: () => { state.dashMonth = null; renderTab(); } }, 'This month'),
       h('span', { class: 'spacer' }), h('button', { onclick: () => renderTab() }, '↻ Refresh')),
+    overdueInv.length ? h('div', { class: 'alertbar click', onclick: () => { state.invMode = 'overdue'; goTab('invoicing'); } },
+      h('b', {}, `⚠ ${overdueInv.length} invoice${overdueInv.length === 1 ? ' is' : 's are'} past the invoice day with deliveries not in Sage`),
+      h('span', {}, `${money(overdueInv.reduce((t, r) => t + Number(r.open_incl), 0))} · oldest delivery ${shortDay(overdueInv.reduce((m, r) => (r.first_open < m ? r.first_open : m), overdueInv[0].first_open))}`),
+      h('span', { class: 'spacer' }), h('button', {}, 'Open Invoicing')) : null,
     h('h2', {}, 'Sales'), salesTiles,
     h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Sales per month', h('span', { class: 'muted' }, 'last 12 months · tap a month for its days')), chart),
     h('div', { class: 'muted pad0' }, 'Scheduled deliveries at the price on each delivery (excl. skipped). Months before December 2026 come from Creator and are valued at today\'s prices; Books holds the invoiced figures.'),
@@ -2111,13 +2117,24 @@ const invPeriod = (r) => r.frequency === 'daily' ? shortDay(r.period_from)
   : r.frequency === 'weekly' ? `${shortDay(addDays(r.period_from, 2))} – ${shortDay(r.period_to)}` : invMonth(r.period_from);
 const invFreqSelect = (value) => h('select', {}, INV_FREQ.map(([v, l]) => h('option', { value: v, selected: v === value }, l)));
 const docName = (k) => (k === 'invoice' ? 'Invoice' : 'Quote');
-// What was made in Sage for an invoice, as badges.
+// What is in Sage for an invoice (docs = the Sage documents its deliveries are on), as badges.
+const fmtStamp = (t) => new Date(t).toLocaleString('en-ZA', { dateStyle: 'medium', timeStyle: 'short' });
 function docBadges(r) {
-  if (!r.doc_status) return [];
-  if (r.doc_status !== 'made') return [h('span', { class: 'badge warn', title: 'The last send got no clear answer: look in Sage before sending again' }, 'check Sage')];
-  const out = [h('span', { class: 'badge green' }, `${docName(r.doc_kind)} ${r.doc_number}`)];
-  if (Math.abs(Number(r.doc_total) - Number(r.total_incl)) > 0.01) out.push(h('span', { class: 'badge warn', title: `In Sage: ${money(r.doc_total)}` }, 'changed since'));
+  const out = (r.docs || []).map((d) => d.status === 'made'
+    ? h('span', { class: 'badge green', title: [d.made_by, d.made_at ? fmtStamp(d.made_at) : ''].filter(Boolean).join(', ') }, `${docName(d.kind)} ${d.number}`)
+    : h('span', { class: 'badge warn', title: 'No clear answer from Sage when it was sent: look in Sage, then send it again or void it (Sage log)' }, 'check Sage'));
+  if (r.open_deliveries > 0 && (r.docs || []).length) out.push(h('span', { class: 'badge warn', title: 'Deliveries added after it was sent: they go on another quote' }, `${money(r.open_incl)} still to send`));
+  if (r.changed > 0) out.push(h('span', { class: 'badge warn', title: 'Quantity or price changed after it was sent: see the Sage log' }, `${r.changed} changed since sent`));
   return out;
+}
+// Where an invoice stands: everything in Sage, waiting on a check, or (partly) still to send - overdue / due today / early.
+const invState = (r, today) => r.open_deliveries === 0 ? (r.checking ? 'check' : 'sent') : r.ready_on < today ? 'overdue' : r.ready_on === today ? 'today' : 'early';
+function invStateCell(r, today) {
+  const st = invState(r, today);
+  const head = st === 'overdue' ? h('div', { class: 'badtext small' }, `Overdue · invoice day was ${shortDay(r.ready_on)}`)
+    : st === 'today' ? h('div', { class: 'small' }, h('b', {}, 'Invoice day today'))
+      : st === 'early' ? h('div', { class: 'muted small', title: 'Can be sent early when the customer asks: deliveries added later go on a second quote' }, `Invoice day ${shortDay(r.ready_on)}`) : null;
+  return [head, ...docBadges(r)];
 }
 
 // One call to the packing function with a one-time ticket (admins).
@@ -2162,7 +2179,8 @@ function sendToSage(rows, again, after) {
         const r = byKey.get(x.key + '|' + x.from) || {};
         if (x.number) made++; else if (x.skipped) skipped++; else failed++;
         tb.append(h('tr', {}, h('td', {}, label(r)), h('td', {}, invPeriod(r)),
-          h('td', {}, x.number ? [h('b', {}, `Quote ${x.number}`), ` · ${money(x.total)}`, x.customerCreated ? h('span', { class: 'badge' }, 'new Sage customer') : null,
+          h('td', {}, x.number ? [h('b', {}, `Quote ${x.number}`), ` · ${money(x.total)} · ${x.deliveries} deliver${x.deliveries === 1 ? 'y' : 'ies'}`, x.earlier ? ` (the rest after ${x.earlier})` : '',
+            x.customerCreated ? h('span', { class: 'badge' }, 'new Sage customer') : null,
             x.check ? h('div', { class: 'warntext small' }, x.check) : null]
             : x.skipped ? h('span', { class: 'muted' }, `not sent again: ${x.skipped}`) : h('span', { class: 'warntext' }, x.error))));
       }
@@ -2262,19 +2280,20 @@ async function sageSetup(after) {
   } catch (err) { body.replaceChildren(h('div', { class: 'warntext' }, err.message || String(err))); }
 }
 
-// One invoice to be: who, where it goes, every delivery on it, totals, what was made in Sage.
+// One invoice: who, where it goes, every delivery on it (and the Sage document each one is on), totals.
 async function invoicePreview(r, after) {
+  const today = isoToday();
   const body = h('div', {}, loading());
   const acts = [{ label: 'Close' }];
-  if (isAdmin() && r.account_id) acts.unshift({ label: r.doc_status ? 'Send to Sage again' : 'Send to Sage as a quote', class: 'primary', run: () => {
-    if (r.doc_status && !confirm(r.doc_status === 'made' ? `Quote ${r.doc_number} is already in Sage. Make a NEW one? (Delete the old one in Sage.)` : 'The last send got no clear answer. Did you check Sage that nothing was made?')) return false;
-    sendToSage([r], !!r.doc_status, after);
-  } });
+  if (isAdmin() && r.account_id && (r.open_deliveries > 0 || r.checking > 0)) {
+    acts.unshift({ label: r.checking && !r.open_deliveries ? 'Send again (after checking Sage)' : (r.docs || []).length ? `Send the rest to Sage (${money(r.open_incl)})` : 'Send to Sage as a quote', class: 'primary',
+      run: () => { if (sendPicked([r], after) === false) return false; } });
+  }
   const dlg = dialog(`Invoice · ${r.account_name || r.location_name} · ${invPeriod(r)}`, body, acts); dlg.classList.add('wide');
   try {
     const [lines, co] = await Promise.all([
-      qAll(() => sb.from('invoice_lines_due').select('delivery_id,delivery_date,location_id,location_name,product_name,vat_type,quantity,unit_price,amount_excl,vat')
-        .eq('branch_id', r.branch_id).eq('invoice_key', r.invoice_key).eq('period_from', r.period_from).order('delivery_date').order('location_name').order('product_name')),
+      qAll(() => sb.from('invoice_lines_due').select('delivery_id,delivery_date,location_id,location_name,product_name,vat_type,quantity,unit_price,amount_excl,vat,doc_id,doc_number,doc_status,doc_changed')
+        .eq('branch_id', r.branch_id).eq('invoice_key', r.invoice_key).eq('period_from', r.period_from).order('delivery_date').order('location_name').order('product_name').order('delivery_id')),
       q(sb.from('companies').select('name,vat_number,billing_line1,billing_line2,billing_city,billing_postcode').eq('id', r.company_id).single()),
     ]);
     const addr = [co.billing_line1, co.billing_line2, co.billing_city, co.billing_postcode].filter(Boolean).join(', ');
@@ -2286,6 +2305,12 @@ async function invoicePreview(r, after) {
       try { await q(sb.from('accounts').update({ invoice_frequency: freq.value }).eq('id', r.account_id)); dlg.close(); toast(`${r.account_name}: invoiced ${INV_PER[freq.value]}`); await after(); }
       catch (err) { fail(err); saved.textContent = ''; freq.disabled = false; }
     });
+    const st = invState(r, today);
+    const docLine = (d) => h('div', {}, d.status === 'made' ? h('b', {}, `${docName(d.kind)} ${d.number}`) : h('span', { class: 'warntext' }, 'No clear answer from Sage (check Sage)'),
+      ` · ${money(d.total)}`, d.made_by ? ` · ${d.made_by}, ${fmtStamp(d.made_at)}` : '',
+      isAdmin() ? h('button', { class: 'link', style: 'margin-left:10px', onclick: () => { dlg.close(); voidDoc(d, after); } }, 'Void…') : null);
+    const lineState = (l) => l.doc_id ? (l.doc_status === 'made' ? h('span', { class: 'badge green' }, l.doc_number) : h('span', { class: 'badge warn' }, 'check Sage'))
+      : h('span', { class: 'badge' + (st === 'overdue' ? ' warn' : '') }, 'not yet');
     body.replaceChildren(
       h('div', { class: 'winfo' },
         h('div', {}, h('span', { class: 'muted' }, 'Company: '), co.name, co.vat_number ? ` · VAT ${co.vat_number}` : ''),
@@ -2294,57 +2319,187 @@ async function invoicePreview(r, after) {
           : h('div', { class: 'warntext' }, `${r.location_name} has no client: Customers → the location → Edit location`),
         h('div', {}, h('span', { class: 'muted' }, 'E-mailed to: '), r.invoice_email || h('span', { class: 'warntext' }, 'no e-mail yet')),
         r.reference ? h('div', {}, h('span', { class: 'muted' }, 'Reference: '), r.reference) : null,
-        h('div', {}, h('span', { class: 'muted' }, 'Period: '), invPeriod(r), ` · made from ${shortDay(r.ready_on)}`, r.frequency === 'daily' ? ' (goes with the delivery for signature)' : ''),
-        r.doc_status ? h('div', {}, h('span', { class: 'muted' }, 'In Sage: '), r.doc_status === 'made' ? `${docName(r.doc_kind)} ${r.doc_number} · ${money(r.doc_total)}` : h('span', { class: 'warntext' }, 'no clear answer on the last send: check Sage'),
-          r.doc_made_by ? ` · ${r.doc_made_by}, ${new Date(r.doc_made_at).toLocaleString('en-ZA', { dateStyle: 'medium', timeStyle: 'short' })}` : '', ...docBadges(r).slice(1)) : null,
+        h('div', {}, h('span', { class: 'muted' }, 'Period: '), invPeriod(r), ` · invoice day ${shortDay(r.ready_on)}`, r.frequency === 'daily' ? ' (goes with the delivery for signature)' : '',
+          st === 'overdue' ? h('span', { class: 'badtext' }, ' · overdue') : st === 'early' ? h('span', { class: 'muted' }, ' · can be sent early') : ''),
+        (r.docs || []).length ? h('div', {}, h('span', { class: 'muted' }, 'In Sage: '), (r.docs || []).map(docLine)) : null,
+        r.open_deliveries > 0 && (r.docs || []).length ? h('div', { class: 'warntext' }, `${r.open_deliveries} deliver${r.open_deliveries === 1 ? 'y' : 'ies'} (${money(r.open_incl)}) not on a Sage quote yet: they go on another one.`) : null,
+        r.changed > 0 ? h('div', { class: 'warntext' }, `${r.changed} changed after ${r.changed === 1 ? 'it was' : 'they were'} sent (see the Sage log): correct the quote in Sage.`) : null,
         r.account_id ? h('div', {}, h('span', { class: 'muted' }, 'Invoiced: '), freq, ' ', saved) : null),
       h('div', { class: 'tablewrap' }, h('table', { class: 'invlines' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Delivered'), many ? h('th', {}, 'Location') : null, h('th', {}, 'Product'),
-          h('th', { class: 'num' }, 'Qty'), h('th', { class: 'num' }, 'Price'), h('th', { class: 'num' }, 'Excl. VAT'), h('th', { class: 'num' }, 'VAT'))),
+          h('th', { class: 'num' }, 'Qty'), h('th', { class: 'num' }, 'Price'), h('th', { class: 'num' }, 'Excl. VAT'), h('th', { class: 'num' }, 'VAT'), h('th', {}, 'In Sage'))),
         h('tbody', {}, lines.map((l) => h('tr', {}, h('td', {}, shortDay(l.delivery_date)), many ? h('td', {}, l.location_name) : null,
           h('td', {}, l.product_name), h('td', { class: 'num' }, l.quantity), h('td', { class: 'num' }, money(l.unit_price)),
-          h('td', { class: 'num' }, money(l.amount_excl)), h('td', { class: 'num' }, Number(l.vat) ? money(l.vat) : '–')))),
+          h('td', { class: 'num' }, money(l.amount_excl)), h('td', { class: 'num' }, Number(l.vat) ? money(l.vat) : '–'),
+          h('td', {}, lineState(l), l.doc_changed ? h('span', { class: 'badge warn' }, 'changed since') : null)))),
         h('tfoot', {},
-          h('tr', {}, h('th', { colspan: many ? 5 : 4 }, `${lines.length} line${lines.length === 1 ? '' : 's'}`), h('th', { class: 'num' }, money(sum('amount_excl'))), h('th', { class: 'num' }, money(sum('vat')))),
-          h('tr', {}, h('th', { colspan: many ? 6 : 5 }, 'Total incl. VAT'), h('th', { class: 'num' }, money(sum('amount_excl') + sum('vat'))))))),
+          h('tr', {}, h('th', { colspan: many ? 5 : 4 }, `${lines.length} line${lines.length === 1 ? '' : 's'}`), h('th', { class: 'num' }, money(sum('amount_excl'))), h('th', { class: 'num' }, money(sum('vat'))), h('th', {})),
+          h('tr', {}, h('th', { colspan: many ? 6 : 5 }, 'Total incl. VAT'), h('th', { class: 'num' }, money(sum('amount_excl') + sum('vat'))), h('th', {}))))),
       h('div', { class: 'small muted', style: 'margin-top:8px' }, 'Prices are excluding VAT; VAT 15% on VAT-inclusive products, zero-rated products none. Skipped deliveries are not on it.'));
   } catch (err) { body.replaceChildren(h('div', { class: 'warntext' }, err.message || String(err))); }
 }
 
-async function viewInvoicing(main) {
+// Send the chosen invoices: only their deliveries that are on no Sage document yet go on the new quotes. Asks first when some
+// are early (before their invoice day) or got no clear answer from Sage last time. Returns false when nothing was sent.
+function sendPicked(rows, after) {
   const today = isoToday();
-  const mode = state.invMode || 'ready';
-  const [due, accs, noClient, sageSet] = await Promise.all([
-    qAll(() => { const x = sb.from('invoices_due').select('*').eq('branch_id', state.branchId);
-      return (mode === 'ready' ? x.lte('ready_on', today) : x.gt('ready_on', today)).order('ready_on').order('company_name').order('account_name'); }),
-    qAll(() => sb.from('accounts').select('id,name,invoice_frequency,invoice_email,companies(name)').eq('branch_id', state.branchId).eq('active', true).order('name')),
-    qAll(() => sb.from('locations').select('id,name,companies(name)').eq('branch_id', state.branchId).eq('active', true).is('account_id', null).order('name')),
-    q(sb.from('sage_settings').select('company_name,doc_kind').eq('branch_id', state.branchId).maybeSingle()),
-  ]);
+  const early = rows.filter((r) => r.open_deliveries > 0 && r.ready_on > today);
+  if (early.length && !confirm(`${early.length === rows.length ? (rows.length === 1 ? 'This is' : 'These are') : early.length + ' of these are'} before the invoice day (sent early, e.g. the customer asked). `
+    + 'Deliveries added to the period afterwards are not on it: they show as "still to send" and go on another quote. Send now?')) return false;
+  const fresh = rows.filter((r) => !r.checking), redo = rows.filter((r) => r.checking);
+  if (redo.length && !confirm(`${redo.length} got no clear answer from Sage last time. Did you check in Sage that ${redo.length === 1 ? 'it was' : 'they were'} NOT made? `
+    + `OK = send ${redo.length === 1 ? 'it' : 'them'} again. Cancel = leave ${redo.length === 1 ? 'it' : 'them'} out.`)) {
+    if (!fresh.length) return false; sendToSage(fresh, false, after); return true;
+  }
+  if (!redo.length) sendToSage(fresh, false, after);
+  else if (!fresh.length) sendToSage(redo, true, after);
+  else sendToSage(fresh, false, () => sendToSage(redo, true, after));
+  return true;
+}
+
+// Void a Sage document in the app (admins): it was deleted in Sage, or never made. The log keeps it; its deliveries are
+// "still to send" again.
+async function voidDoc(d, after) {
+  const what = d.status === 'made' ? `${docName(d.kind)} ${d.number}` : 'this send (no clear answer from Sage)';
+  const note = prompt(`Void ${what}? Only when it was deleted in Sage or never made there: its deliveries become "still to send" again. The log keeps it.\n\nWhy (optional):`, '');
+  if (note === null) return;
+  try { await q(sb.rpc('sage_doc_void', { p_id: d.id, p_note: note || null })); toast(`${what} voided`); await after(); } catch (err) { fail(err); }
+}
+
+// The Sage log: every Sage document made from the app with the deliveries on it (as they were sent) and what changed since.
+async function sageLog(main, mStart, mEnd, head) {
+  const log = await qAll(() => sb.from('sage_doc_log').select('*').eq('branch_id', state.branchId).gte('delivery_date', mStart).lte('delivery_date', mEnd)
+    .order('made_at', { ascending: false }).order('doc_id').order('delivery_date').order('delivery_id'));
+  const docs = new Map();
+  for (const l of log) {
+    if (!docs.has(l.doc_id)) docs.set(l.doc_id, { ...l, lines: [] });
+    docs.get(l.doc_id).lines.push(l);
+  }
+  const all = [...docs.values()];
   const reload = () => renderTab();
+  const CHG = { deleted: () => 'deleted since', skipped: () => 'skipped since', cancelled: () => 'cancelled since', quantity: (l) => `qty now ${l.now_quantity}`,
+    price: (l) => `price now ${money(l.now_price)}`, date: (l) => `moved to ${shortDay(l.now_date)}`, location: () => 'moved to another location' };
+  const chg = (l) => (l.changed ? (CHG[l.changed] || (() => l.changed + ' since'))(l) : '');
+  const who = (d) => `${d.company_name || ''}${d.account_name && d.account_name !== d.company_name ? ' · ' + d.account_name : ''}`;
+  const docTitle = (d) => d.status === 'void' ? `${docName(d.kind)} ${d.sage_number || '(not made)'} · voided` : d.status === 'made' ? `${docName(d.kind)} ${d.sage_number}` : 'No clear answer from Sage';
+  const open = (d) => {
+    const dlg = dialog(`${docTitle(d)} · ${who(d)}`, h('div', {},
+      h('div', { class: 'winfo' },
+        h('div', {}, h('span', { class: 'muted' }, 'Period: '), invPeriod(d), ` · ${invFreqLabel(d.frequency)}`),
+        h('div', {}, h('span', { class: 'muted' }, 'Made: '), `${d.made_by || ''}, ${fmtStamp(d.made_at)}`, ` · ${money(d.doc_total)}`, d.sage_total != null && Math.abs(Number(d.sage_total) - Number(d.doc_total)) > 0.02 ? h('span', { class: 'warntext' }, ` (Sage: ${money(d.sage_total)})`) : ''),
+        d.voided_at ? h('div', { class: 'warntext' }, `Voided by ${d.voided_by}, ${fmtStamp(d.voided_at)}`) : null,
+        d.note ? h('div', { class: 'muted small' }, d.note) : null),
+      h('div', { class: 'tablewrap' }, h('table', { class: 'invlines' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Delivered'), h('th', {}, 'Location'), h('th', {}, 'Product'), h('th', { class: 'num' }, 'Qty'), h('th', { class: 'num' }, 'Price'),
+          h('th', { class: 'num' }, 'Excl. VAT'), h('th', {}, 'Since then'))),
+        h('tbody', {}, d.lines.map((l) => h('tr', {}, h('td', {}, shortDay(l.delivery_date)), h('td', {}, l.location_name), h('td', {}, l.product_name),
+          h('td', { class: 'num' }, l.quantity), h('td', { class: 'num' }, money(l.unit_price)), h('td', { class: 'num' }, money(l.amount_excl)),
+          h('td', {}, l.changed ? h('span', { class: 'badge warn' }, chg(l)) : h('span', { class: 'muted small' }, 'unchanged')))))))),
+    [...(isAdmin() && d.status !== 'void' ? [{ label: 'Void…', run: () => { dlg.close(); voidDoc({ id: d.doc_id, kind: d.kind, number: d.sage_number, status: d.status }, reload); } }] : []), { label: 'Close' }]);
+    dlg.classList.add('wide');
+  };
+  const search = h('input', { type: 'search', placeholder: 'Search number, client, location, product', value: state.logSearch || '' });
+  const onlyChanged = h('input', { type: 'checkbox', checked: !!state.logChanged });
+  const showVoid = h('input', { type: 'checkbox', checked: !!state.logVoid });
+  const box = h('div');
+  let onlyCheck = false;
+  const csv = () => {
+    const esc = (v) => (/[",\n]/.test(String(v ?? '')) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v ?? ''));
+    const rows = [['Document', 'Status', 'Made', 'By', 'Company', 'Client', 'Period from', 'Period to', 'Delivery date', 'Location', 'Product', 'Qty', 'Price', 'Excl VAT', 'VAT', 'Since then']];
+    for (const l of log) rows.push([l.sage_number || '', l.status, fmtStamp(l.made_at), l.made_by, l.company_name, l.account_name, l.period_from, l.period_to, l.delivery_date,
+      l.location_name, l.product_name, l.quantity, l.unit_price, l.amount_excl, l.vat, chg(l)]);
+    const a = h('a', { href: URL.createObjectURL(new Blob([rows.map((r) => r.map(esc).join(',')).join('\r\n')], { type: 'text/csv' })), download: `sage-log_${mStart.slice(0, 7)}.csv` });
+    document.body.append(a); a.click(); a.remove();
+  };
+  const draw = () => {
+    state.logSearch = search.value; state.logChanged = onlyChanged.checked; state.logVoid = showVoid.checked;
+    const s = search.value.trim().toLowerCase();
+    const list = all.filter((d) => (!onlyCheck || d.status === 'sending' || d.status === 'unknown') && (showVoid.checked || d.status !== 'void') && (!onlyChanged.checked || (d.status !== 'void' && d.lines.some((l) => l.changed)))
+      && (!s || `${d.sage_number || ''} ${who(d)} ${d.lines.map((l) => l.location_name + ' ' + l.product_name).join(' ')}`.toLowerCase().includes(s)));
+    const SHOW = 400;
+    box.replaceChildren(h('div', { class: 'panel' },
+      h('div', { class: 'head' }, 'Sage documents', h('span', { class: 'spacer' }), h('span', { class: 'muted' }, `${list.length} · ${list.reduce((t, d) => t + d.lines.length, 0)} deliveries`)),
+      list.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'invtable' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Document'), h('th', {}, 'Company · client'), h('th', {}, 'Period'), h('th', { class: 'hide-sm' }, 'Made'),
+          h('th', { class: 'num hide-sm' }, 'Deliveries'), h('th', { class: 'num' }, 'Total'))),
+        h('tbody', {}, list.slice(0, SHOW).map((d) => {
+          const changed = d.lines.filter((l) => l.changed).length;
+          return h('tr', { class: 'click' + (d.status === 'void' ? ' muted' : ''), onclick: () => open(d) },
+            h('td', {}, d.status === 'made' ? h('b', {}, `${docName(d.kind)} ${d.sage_number}`) : d.status === 'void' ? h('s', {}, `${docName(d.kind)} ${d.sage_number || ''}`) : h('span', { class: 'badge warn' }, 'check Sage'),
+              d.status === 'void' ? h('span', { class: 'badge' }, 'voided') : null, changed && d.status !== 'void' ? h('span', { class: 'badge warn' }, `${changed} changed since`) : null),
+            h('td', {}, who(d)), h('td', {}, invPeriod(d)), h('td', { class: 'hide-sm small' }, `${fmtStamp(d.made_at)} · ${d.made_by || ''}`),
+            h('td', { class: 'num hide-sm' }, d.lines.length), h('td', { class: 'num' }, money(d.doc_total)));
+        })))) : h('div', { class: 'empty' }, all.length ? 'Nothing matches.' : 'Nothing sent to Sage for deliveries in this month yet.'),
+      list.length > SHOW ? h('div', { class: 'muted small pad0' }, `Showing the first ${SHOW}: search to see the rest.`) : null));
+  };
+  search.addEventListener('input', debounce(draw, 150));
+  onlyChanged.addEventListener('change', draw); showVoid.addEventListener('change', draw);
+  const changedDocs = all.filter((d) => d.status !== 'void' && d.lines.some((l) => l.changed)).length;
+  const checkDocs = all.filter((d) => d.status === 'sending' || d.status === 'unknown').length;
+  main.replaceChildren(...head,
+    h('div', { class: 'help muted' }, 'Every quote made from this screen, with the deliveries on it as they were sent (deliveries of the month above). ',
+      '"Changed since" = the delivery was changed, skipped or deleted after it went to Sage: correct the quote in Sage. Void a document here only when it was deleted in Sage or never made: its deliveries go back to "still to send".'),
+    h('div', { class: 'tiles' }, tile('Documents', all.filter((d) => d.status !== 'void').length, () => { onlyCheck = false; onlyChanged.checked = false; search.value = ''; draw(); }),
+      tile('Deliveries on them', log.filter((l) => l.status !== 'void').length, csv),
+      tile('Changed since sent', changedDocs, () => { onlyCheck = false; onlyChanged.checked = true; draw(); }, changedDocs ? 'warn' : null),
+      tile('Waiting on a check in Sage', checkDocs, () => { onlyCheck = true; onlyChanged.checked = false; draw(); }, checkDocs ? 'warn' : null)),
+    h('div', { class: 'toolbar' }, h('label', { class: 'small' }, onlyChanged, ' only changed since sent'), h('label', { class: 'small' }, showVoid, ' show voided'),
+      h('span', { class: 'spacer' }), search, h('button', { onclick: csv }, 'Download CSV')),
+    box);
+  draw();
+}
+
+async function viewInvoicing(main) {
+  const today = isoToday(), b = state.branchId;
+  const mode = ['overdue', 'log'].includes(state.invMode) ? state.invMode : 'month';
+  if (!state.invMonth) state.invMonth = today.slice(0, 8) + '01';
+  const mStart = state.invMonth, mEnd = addDays(addDays(mStart, 32).slice(0, 8) + '01', -1);
+  const reload = () => renderTab();
+  const overdueQ = () => sb.from('invoices_due').select('invoice_key,period_from,open_incl,first_open').eq('branch_id', b).gt('open_deliveries', 0).lt('ready_on', today).order('invoice_key').order('period_from');
+  const goMonth = (n) => { state.invMonth = n < 0 ? addDays(mStart, -1).slice(0, 8) + '01' : addDays(mEnd, 1); renderTab(); };
+  const modeBtn = (m, label) => h('button', { class: m === mode ? 'primary' : '', onclick: () => { state.invMode = m; renderTab(); } }, label);
+  const head = (overdue) => [
+    h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Invoicing'),
+      mode !== 'overdue' ? [h('button', { onclick: () => goMonth(-1) }, '‹'), h('b', { class: 'monthname' }, invMonth(mStart)), h('button', { onclick: () => goMonth(1) }, '›'),
+        mStart !== today.slice(0, 8) + '01' ? h('button', { onclick: () => { state.invMonth = null; renderTab(); } }, 'This month') : null] : null,
+      h('span', { class: 'seg' }, modeBtn('month', 'Invoices'), modeBtn('overdue', `Overdue${overdue && overdue.length ? ' (' + overdue.length + ')' : ''}`), modeBtn('log', 'Sage log')),
+      h('span', { class: 'spacer' }), isAdmin() ? h('button', { onclick: () => sageSetup(reload) }, '⚙ Sage setup') : null)];
+  if (mode === 'log') return sageLog(main, mStart, mEnd, head(await qAll(overdueQ)));
+
+  const sel = 'branch_id,invoice_key,account_id,account_name,company_id,company_name,location_id,location_name,frequency,period_from,period_to,ready_on,deliveries,locations,'
+    + 'total_excl,vat,total_incl,invoice_email,reference,has_address,open_deliveries,open_excl,open_vat,open_incl,first_open,checking,changed,docs';
+  const [due, overdue, accs, noClient, sageSet] = await Promise.all([
+    qAll(() => { const x = sb.from('invoices_due').select(sel).eq('branch_id', b);
+      return (mode === 'overdue' ? x.gt('open_deliveries', 0).lt('ready_on', today) : x.gte('period_to', mStart).lte('period_to', mEnd))
+        .order('ready_on').order('company_name').order('account_name').order('invoice_key').order('period_from'); }),
+    qAll(overdueQ),
+    qAll(() => sb.from('accounts').select('id,name,invoice_frequency,invoice_email,companies(name)').eq('branch_id', b).eq('active', true).order('name')),
+    qAll(() => sb.from('locations').select('id,name,companies(name)').eq('branch_id', b).eq('active', true).is('account_id', null).order('name')),
+    q(sb.from('sage_settings').select('company_name,doc_kind').eq('branch_id', b).maybeSingle()),
+  ]);
   const coName = (a) => (a.companies && a.companies.name) || '';
 
   // Clients per frequency: tap a tile to see them and change how often each is invoiced.
   const freqDialog = (f) => {
-    const list = accs.filter((a) => a.invoice_frequency === f).sort((a, b) => coName(a).localeCompare(coName(b)) || a.name.localeCompare(b.name));
+    const list = accs.filter((a) => a.invoice_frequency === f).sort((a, c) => coName(a).localeCompare(coName(c)) || a.name.localeCompare(c.name));
     const search = h('input', { type: 'search', placeholder: 'Search clients' });
     const tb = h('tbody');
     let changed = false;
     const draw = () => {
       const s = search.value.trim().toLowerCase();
       tb.replaceChildren(...list.filter((a) => !s || `${coName(a)} ${a.name}`.toLowerCase().includes(s)).slice(0, 300).map((a) => {
-        const sel = invFreqSelect(a.invoice_frequency), st = h('span', { class: 'muted small' });
-        sel.addEventListener('change', async () => {
-          st.textContent = 'Saving…'; sel.disabled = true;
-          try { await q(sb.from('accounts').update({ invoice_frequency: sel.value }).eq('id', a.id)); a.invoice_frequency = sel.value; st.textContent = 'saved'; changed = true; }
-          catch (err) { fail(err); st.textContent = ''; } finally { sel.disabled = false; }
+        const fs = invFreqSelect(a.invoice_frequency), st = h('span', { class: 'muted small' });
+        fs.addEventListener('change', async () => {
+          st.textContent = 'Saving…'; fs.disabled = true;
+          try { await q(sb.from('accounts').update({ invoice_frequency: fs.value }).eq('id', a.id)); a.invoice_frequency = fs.value; st.textContent = 'saved'; changed = true; }
+          catch (err) { fail(err); st.textContent = ''; } finally { fs.disabled = false; }
         });
-        return h('tr', {}, h('td', {}, coName(a)), h('td', {}, a.name), h('td', {}, sel, ' ', st));
+        return h('tr', {}, h('td', {}, coName(a)), h('td', {}, a.name), h('td', {}, fs, ' ', st));
       }));
     };
     search.addEventListener('input', debounce(draw, 150));
     const dlg = dialog(`${invFreqLabel(f)} (${list.length} client${list.length === 1 ? '' : 's'})`, h('div', {},
-      h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Change how often a client is invoiced here or in Customers → the client → Edit client. Deliveries not invoiced yet follow the new choice.'),
+      h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Change how often a client is invoiced here or in Customers → the client → Edit client. Deliveries not in Sage yet follow the new choice.'),
       list.length > 8 ? h('div', { style: 'margin-bottom:8px' }, search) : '',
       list.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Company'), h('th', {}, 'Client'), h('th', {}, 'Invoiced'))), tb) : h('div', { class: 'muted' }, 'No clients.')),
     [{ label: 'Close' }]);
@@ -2361,73 +2516,84 @@ async function viewInvoicing(main) {
     h('table', {}, h('tbody', {}, noEmail.map((a) => h('tr', {}, h('td', {}, coName(a)), h('td', {}, a.name)))))), [{ label: 'Close' }]);
 
   const count = (f) => accs.filter((a) => a.invoice_frequency === f).length;
-  const tiles = h('div', { class: 'tiles' }, INV_FREQ.map(([f, l]) => tile(l, count(f), () => freqDialog(f))),
+  const sum = (list, k) => list.reduce((t, r) => t + Number(r[k] || 0), 0);
+  const sentRows = due.filter((r) => invState(r, today) === 'sent'), openRows = due.filter((r) => r.open_deliveries > 0);
+  const changedRows = due.filter((r) => r.changed > 0), checkRows = due.filter((r) => r.checking > 0);
+  const setShow = (v) => { state.invShow = v; draw(); showBar.querySelectorAll('button').forEach((x) => x.classList.toggle('primary', x.dataset.v === v)); };
+  const tiles = h('div', { class: 'tiles' },
+    INV_FREQ.map(([f, l]) => tile(l, count(f), () => freqDialog(f))),
+    mode === 'month' ? [tile('In Sage', `${sentRows.length} of ${due.length}`, () => setShow('sent')), tile('Still to send', money(sum(openRows, 'open_incl')), () => setShow('open'), openRows.length ? null : null)] : null,
+    changedRows.length ? tile('Changed since sent', changedRows.length, () => setShow('changed'), 'warn') : null,
+    checkRows.length ? tile('Waiting on a check in Sage', checkRows.length, () => setShow('check'), 'warn') : null,
     noClient.length ? tile('Locations without a client', noClient.length, noClientDialog, 'warn') : null,
     noEmail.length ? tile('Clients with no invoice e-mail', noEmail.length, noEmailDialog, 'warn') : null);
 
-  const canSend = isAdmin() && mode === 'ready' && sageSet;
+  const overdueBar = overdue.length && mode !== 'overdue' ? h('div', { class: 'alertbar click', onclick: () => { state.invMode = 'overdue'; renderTab(); } },
+    h('b', {}, `⚠ ${overdue.length} invoice${overdue.length === 1 ? ' is' : 's are'} past the invoice day with deliveries not in Sage`),
+    h('span', {}, `${money(sum(overdue, 'open_incl'))} · oldest delivery ${shortDay(overdue.reduce((m, r) => (r.first_open < m ? r.first_open : m), overdue[0].first_open))}`),
+    h('span', { class: 'spacer' }), h('button', {}, 'Show them')) : null;
+
+  const canSend = isAdmin() && !!sageSet;
   const picked = new Set();
+  const k = (r) => r.invoice_key + '|' + r.period_from;
+  const sendable = (r) => r.account_id && (r.open_deliveries > 0 || r.checking > 0);
   const search = h('input', { type: 'search', placeholder: 'Search company or client', value: state.invSearch || '' });
-  const modeBtn = (m, label) => h('button', { class: m === mode ? 'primary' : '', onclick: () => { state.invMode = m; renderTab(); } }, label);
-  const fBtn = (f, label) => h('button', { class: f === (state.invFreq || '') ? 'primary' : '', onclick: () => { state.invFreq = f; draw(); fbar.querySelectorAll('button').forEach((b) => b.classList.toggle('primary', b.dataset.f === f)); } }, label);
-  const fbar = h('span', { class: 'seg' }, [['', 'All'], ['daily', 'Daily'], ['weekly', 'Weekly'], ['monthly', 'Monthly'], ['manual', 'By hand']].map(([f, l]) => { const b = fBtn(f, l); b.dataset.f = f; return b; }));
-  const sendBtn = h('button', { class: 'primary', disabled: true, onclick: () => {
-    const rows = due.filter((r) => picked.has(r.invoice_key + '|' + r.period_from));
-    const fresh = rows.filter((r) => !r.doc_status), redo = rows.filter((r) => r.doc_status);
-    if (redo.length && !confirm(`${redo.length} of these are already in Sage (or the last send got no clear answer). Make NEW quotes for them too? Cancel = send only the ${fresh.length} new one${fresh.length === 1 ? '' : 's'}.`)) {
-      if (!fresh.length) return; sendToSage(fresh, false, reload); return;
-    }
-    if (!redo.length) sendToSage(fresh, false, reload);
-    else if (!fresh.length) sendToSage(redo, true, reload);
-    else { sendToSage(fresh, false, () => sendToSage(redo, true, reload)); }
-  } }, 'Send to Sage as quotes');
-  const sendBar = h('div', { class: 'toolbar' }, sendBtn, h('span', { class: 'muted small' }, ''));
+  const showBar = h('span', { class: 'seg' }, [['', 'All'], ['open', 'Still to send'], ['sent', 'In Sage']].map(([v, l]) =>
+    h('button', { class: v === (state.invShow || '') ? 'primary' : '', 'data-v': v, onclick: () => setShow(v) }, l)));
+  const sendBtn = h('button', { class: 'primary', disabled: true, onclick: () => sendPicked(due.filter((r) => picked.has(k(r))), reload) }, 'Send to Sage as quotes');
   const updSend = () => { sendBtn.disabled = !picked.size; sendBtn.textContent = picked.size ? `Send ${picked.size} to Sage as quote${picked.size === 1 ? '' : 's'}` : 'Send to Sage as quotes'; };
   const box = h('div');
-  const draw = () => {
-    state.invSearch = search.value;
-    const s = search.value.trim().toLowerCase(), f = state.invFreq || '';
-    const rows = due.filter((r) => (!f || r.frequency === f) && (!s || `${r.company_name} ${r.account_name || ''} ${r.location_name || ''}`.toLowerCase().includes(s)));
-    const total = rows.reduce((t, r) => t + Number(r.total_incl), 0);
-    const flags = (r) => [!r.account_id ? h('span', { class: 'badge warn' }, 'no client') : null,
-      r.account_id && !r.invoice_email ? h('span', { class: 'badge warn' }, 'no e-mail') : null,
-      !r.has_address ? h('span', { class: 'badge warn' }, 'no address') : null, ...docBadges(r)];
+  const section = (label, rows) => {
     const SHOW = 400;
-    const k = (r) => r.invoice_key + '|' + r.period_from;
-    const sendable = rows.slice(0, SHOW).filter((r) => r.account_id);
-    const all = canSend ? h('input', { type: 'checkbox', title: 'Pick every one shown that is not in Sage yet', onclick: (e) => {
+    const shown = rows.slice(0, SHOW);
+    const all = canSend ? h('input', { type: 'checkbox', title: 'Pick every one shown that still has deliveries to send', onclick: (e) => {
       e.stopPropagation();
-      for (const r of sendable) if (!r.doc_status) { if (e.target.checked) picked.add(k(r)); else picked.delete(k(r)); }
+      for (const r of shown) if (sendable(r) && !r.checking) { if (e.target.checked) picked.add(k(r)); else picked.delete(k(r)); }
       box.querySelectorAll('input[data-k]').forEach((c) => { c.checked = picked.has(c.dataset.k); }); updSend();
     } }) : null;
-    box.replaceChildren(h('div', { class: 'panel' },
-      h('div', { class: 'head' }, mode === 'ready' ? 'Ready to invoice' : 'Coming up (not ready yet)', h('span', { class: 'spacer' }),
-        h('span', { class: 'muted' }, `${rows.length} invoice${rows.length === 1 ? '' : 's'} · ${money(total)} incl. VAT`)),
-      rows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'invtable' },
-        h('thead', {}, h('tr', {}, canSend ? h('th', {}, all) : null, h('th', {}, mode === 'ready' ? 'Ready since' : 'Ready on'), h('th', {}, 'Company · client'), h('th', {}, 'Period'),
-          h('th', { class: 'num hide-sm' }, 'Deliveries'), h('th', { class: 'num hide-sm' }, 'Excl. VAT'), h('th', { class: 'num' }, 'Total'))),
-        h('tbody', {}, rows.slice(0, SHOW).map((r) => h('tr', { class: 'click', onclick: () => invoicePreview(r, reload) },
-          canSend ? h('td', { onclick: (e) => e.stopPropagation() }, r.account_id ? h('input', { type: 'checkbox', 'data-k': k(r), checked: picked.has(k(r)),
+    const open = sum(rows, 'open_incl');
+    return h('div', { class: 'panel' },
+      h('div', { class: 'head' }, label, h('span', { class: 'spacer' }),
+        h('span', { class: 'muted' }, `${rows.length} invoice${rows.length === 1 ? '' : 's'} · ${money(sum(rows, 'total_incl'))} incl. VAT`, open ? ` · ${money(open)} still to send` : '')),
+      h('div', { class: 'tablewrap' }, h('table', { class: 'invtable' },
+        h('thead', {}, h('tr', {}, canSend ? h('th', {}, all) : null, h('th', {}, 'Company · client'), h('th', {}, 'Period'),
+          h('th', { class: 'num hide-sm' }, 'Deliveries'), h('th', { class: 'num' }, 'Total'), h('th', {}, 'Sage'))),
+        h('tbody', {}, shown.map((r) => h('tr', { class: 'click' + (invState(r, today) === 'overdue' ? ' overdue' : ''), onclick: () => invoicePreview(r, reload) },
+          canSend ? h('td', { onclick: (e) => e.stopPropagation() }, sendable(r) ? h('input', { type: 'checkbox', 'data-k': k(r), checked: picked.has(k(r)),
             onchange: (e) => { if (e.target.checked) picked.add(k(r)); else picked.delete(k(r)); updSend(); } }) : '') : null,
-          h('td', {}, shortDay(r.ready_on)),
           h('td', {}, h('b', {}, r.company_name), h('div', { class: 'muted small' }, r.account_id ? r.account_name : r.location_name, r.account_id && r.location_id ? ` · ${r.location_name} (own invoice)` : '',
-            r.locations > 1 ? ` · ${r.locations} locations` : ''), ...flags(r)),
-          h('td', {}, invPeriod(r), h('div', { class: 'muted small' }, invFreqLabel(r.frequency))),
-          h('td', { class: 'num hide-sm' }, r.deliveries), h('td', { class: 'num hide-sm' }, money(r.total_excl)), h('td', { class: 'num' }, money(r.total_incl)))))))
-        : h('div', { class: 'empty' }, mode === 'ready' ? 'Nothing ready to invoice.' : 'Nothing coming up.'),
-      rows.length > SHOW ? h('div', { class: 'muted small pad0' }, `Showing the first ${SHOW}: search or filter to see the rest.`) : null));
+            r.locations > 1 ? ` · ${r.locations} locations` : ''),
+            !r.account_id ? h('span', { class: 'badge warn' }, 'no client') : null, r.account_id && !r.invoice_email ? h('span', { class: 'badge warn' }, 'no e-mail') : null,
+            !r.has_address ? h('span', { class: 'badge warn' }, 'no address') : null),
+          h('td', {}, invPeriod(r), mode === 'overdue' ? h('div', { class: 'muted small' }, invFreqLabel(r.frequency)) : null),
+          h('td', { class: 'num hide-sm' }, r.open_deliveries && r.open_deliveries < r.deliveries ? `${r.open_deliveries} of ${r.deliveries}` : r.deliveries),
+          h('td', { class: 'num' }, money(r.total_incl)),
+          h('td', {}, invStateCell(r, today))))))),
+      rows.length > SHOW ? h('div', { class: 'muted small pad0' }, `Showing the first ${SHOW}: search to see the rest.`) : null);
+  };
+  const draw = () => {
+    state.invSearch = search.value;
+    const s = search.value.trim().toLowerCase(), show = state.invShow || '';
+    const rows = due.filter((r) => (!show || (show === 'open' ? r.open_deliveries > 0 : show === 'sent' ? invState(r, today) === 'sent' : show === 'changed' ? r.changed > 0 : r.checking > 0))
+      && (!s || `${r.company_name} ${r.account_name || ''} ${r.location_name || ''}`.toLowerCase().includes(s)));
+    const parts = mode === 'overdue' ? (rows.length ? [section('Past the invoice day, not (all) in Sage', rows)] : [])
+      : INV_FREQ.map(([f, l]) => [f, l, rows.filter((r) => r.frequency === f)]).filter(([, , list]) => list.length).map(([f, l, list]) =>
+        section(`${l}${f === 'monthly' || f === 'manual' ? ' · ' + invMonth(mStart) : ''}`, list));
+    box.replaceChildren(...(parts.length ? parts : [h('div', { class: 'panel' }, h('div', { class: 'empty' },
+      mode === 'overdue' ? 'Nothing overdue: every invoice past its invoice day is in Sage.' : due.length ? 'Nothing matches.' : 'No deliveries to invoice in this month.'))]));
   };
   search.addEventListener('input', debounce(draw, 150));
-  main.replaceChildren(
-    h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Invoicing'), h('span', { class: 'seg' }, modeBtn('ready', 'Ready to invoice'), modeBtn('coming', 'Coming up')),
-      h('span', { class: 'spacer' }), isAdmin() ? h('button', { onclick: () => sageSetup(reload) }, '⚙ Sage setup') : null),
-    h('div', { class: 'help muted' }, 'Each client is invoiced every delivery day (made the working day before, so it goes with the delivery for signature), ',
-      'weekly (Monday to Friday, made on the Friday), monthly (made on the last day of the month) or by hand (grouped per month). A location with its own invoice gets one at its client\'s frequency. ',
-      sageSet ? `They go to Sage (${sageSet.company_name}) as quotes while this is being built. ` : 'Sage is not set up for this branch yet (⚙ Sage setup). ',
-      'Zoho Creator / Books still makes the real invoices until 1 March 2027, so every delivery since 1 December still counts as not invoiced here. Tap an invoice to see its lines.'),
-    tiles,
-    h('div', { class: 'toolbar' }, fbar, h('span', { class: 'spacer' }), search),
-    canSend ? sendBar : '',
+  main.replaceChildren(...head(overdue),
+    h('div', { class: 'help muted' }, mode === 'overdue'
+      ? 'Invoices whose invoice day has passed and that still have deliveries on no Sage quote. Nothing may stay here: send them (or fix why they cannot go).'
+      : ['Every invoice of the month, split by how the client is invoiced: every delivery day (invoice day = the working day before, so it goes with the delivery), ',
+        'weekly (Monday to Friday, invoice day Friday), monthly or by hand (invoice day = the last day of the month). Any invoice can be sent early when the customer asks: ',
+        'deliveries added afterwards show as "still to send" and go on another quote. Once the invoice day has passed, anything not in Sage shows as overdue. ',
+        sageSet ? `Quotes go to Sage (${sageSet.company_name}) while this is being built. ` : 'Sage is not set up for this branch yet (⚙ Sage setup). ',
+        'Zoho Creator / Books still makes the real invoices until 1 March 2027. Tap an invoice to see its lines.']),
+    overdueBar, tiles,
+    h('div', { class: 'toolbar' }, showBar, h('span', { class: 'spacer' }), search),
+    canSend ? h('div', { class: 'toolbar' }, sendBtn) : '',
     box);
   draw();
 }
