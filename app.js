@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-15.5';
+const APP_VERSION = '2026-12-15.6';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -700,6 +700,7 @@ async function viewHome(main) {
     // Invoices past their invoice day with deliveries on no Sage document (Shane: no order may go uninvoiced).
     qAll(() => sb.from('invoices_due').select('invoice_key,period_from,open_incl,first_open').eq('branch_id', b).gt('open_deliveries', 0).lt('ready_on', today).order('invoice_key').order('period_from')).catch(() => []),
   ]);
+  const syncStuck = await sageSyncStuck(b);
   const sum = (list, k) => list.reduce((s2, t) => s2 + Number(t[k] || 0), 0);
   const inRange = (from, to) => totals.filter((t) => t.delivery_date >= from && t.delivery_date <= to);
   const month = inRange(mStart, mEnd);
@@ -838,6 +839,7 @@ async function viewHome(main) {
       h('b', {}, `⚠ ${overdueInv.length} invoice${overdueInv.length === 1 ? ' is' : 's are'} past the invoice day with deliveries not in Sage`),
       h('span', {}, `${money(overdueInv.reduce((t, r) => t + Number(r.open_incl), 0))} · oldest delivery ${shortDay(overdueInv.reduce((m, r) => (r.first_open < m ? r.first_open : m), overdueInv[0].first_open))}`),
       h('span', { class: 'spacer' }), h('button', {}, 'Open Invoicing')) : null,
+    sageSyncBar(syncStuck, () => { state.invMode = 'sync'; goTab('invoicing'); }),
     h('h2', {}, 'Sales'), salesTiles,
     h('div', { class: 'panel' }, h('div', { class: 'head' }, 'Sales per month', h('span', { class: 'muted' }, 'last 12 months · tap a month for its days')), chart),
     h('div', { class: 'muted pad0' }, 'Scheduled deliveries at the price on each delivery (excl. skipped). Months before December 2026 come from Creator and are valued at today\'s prices; Books holds the invoiced figures.'),
@@ -1559,7 +1561,8 @@ async function newCustomer(after) {
       try { await os.save(bid, loc.id, lines); }
       catch (err) { await after(co.id); throw new Error('The customer was saved, but not the order: ' + (err.message || err) + ' - add it with "+ Order line" on the location.'); }
     }
-    toast(lines ? 'Customer and order saved: deliveries scheduled' : 'Customer saved: add their order on the location'); await after(co.id);
+    toast(lines ? 'Customer and order saved: deliveries scheduled' : 'Customer saved: add their order on the location');
+    sageFollow({ company: co.id }, null); await after(co.id);
   } }]);
 }
 
@@ -1579,7 +1582,7 @@ function editCompany(c, after) {
     await q(sb.from('companies').update({ name: name.value.trim(),
       vat_number: vatNo.value.trim() || null,
       billing_line1: l1.value.trim() || null, billing_line2: l2.value.trim() || null, billing_city: city.value.trim() || null, billing_postcode: pc.value.trim() || null, active: active.checked }).eq('id', c.id));
-    toast('Saved'); await after(c.id);
+    await sageFollow({ company: c.id }, 'Saved'); await after(c.id);
   } }]);
 }
 
@@ -1628,7 +1631,7 @@ function editAccount(company, a, contacts, after) {
       invoice_frequency: freq.value, active: active.checked };
     if (a.id) await q(sb.from('accounts').update(row).eq('id', a.id));
     else await q(sb.from('accounts').insert({ ...row, branch_id: company.branch_id, company_id: company.id }));
-    toast('Client saved'); await after();
+    await sageFollow({ company: company.id }, 'Client saved'); await after();
   } }]);
 }
 
@@ -1894,21 +1897,9 @@ function editProduct(p, items, after) {
       : await q(sb.from('products').insert({ ...row, branch_id: state.branchId }).select('id').single());
     await q(sb.from('product_items').delete().eq('product_id', saved.id));
     if (make.length) await q(sb.from('product_items').insert(make.map((m) => ({ ...m, product_id: saved.id, branch_id: state.branchId }))));
-    // Sage follows the app (Shane, 15 Dec 2026). No code: made in Sage now (linked if Sage already has an item with this name,
-    // else the next DF code); sending its first invoice does the same if this could not be done here. Linked and the name, price
-    // or VAT changed: that Sage item's name / price / tax type are updated.
-    const edited = p.id && row.accounting_ref && (row.name !== p.name || Number(row.price) !== Number(p.price) || row.vat_type !== p.vat_type);
-    if (isAdmin() && ((!row.accounting_ref && row.active) || edited)) {
-      toast(edited ? 'Saved · updating it in Sage…' : 'Saved · making it in Sage…');
-      const later = row.accounting_ref ? '(change it in Sage by hand)' : '(it is made when its first invoice is sent)';
-      try {
-        const d = await traysSage('create', { what: 'items', ids: [p.id || saved.id], update: !!edited });
-        const m = (d.results || [])[0];
-        const said = { created: 'made in Sage as', linked: 'linked to Sage item', updated: 'updated in Sage:', same: 'Sage already matches:' };
-        if (m && said[m.action]) toast(`Saved · ${said[m.action]} ${m.code}`);
-        else toast(`Saved, but Sage not updated: ${m ? m.error : d.stopped || (d.left ? 'Sage is busy' : 'no answer')} ${later}`, true);
-      } catch (err) { toast(`Saved, but Sage not updated: ${err.message || err} ${later}`, true); }
-    } else toast('Saved');
+    // The app is the master (Shane, 15 Dec 2026): the database puts every change Sage holds on the sync list; an admin's save
+    // sends it at once (new product: linked to the Sage item with its name, else the next DF code), anyone else's within minutes.
+    await sageFollow({ items: [p.id || saved.id] }, 'Saved');
     await after();
   } }]);
 }
@@ -2274,54 +2265,182 @@ function sageCreate(what, after) {
   })();
 }
 
-// Clients already in Sage: fill in what Sage is missing (contact person, e-mail, phone, VAT number, address in the right boxes).
-// Nothing Sage already holds is overwritten; an address typed in Sage by hand is left alone.
-const SAGE_FIELD = { ContactName: 'contact', Email: 'e-mail', Telephone: 'phone', TaxReference: 'VAT number' };
-const sageFields = (f) => [...new Set((f || []).map((k) => SAGE_FIELD[k] || 'address'))].join(', ');
-function sageFixCustomers(after) {
-  const body = h('div', {}, loading('Comparing every linked client with Sage…'));
+// ------------------------------------------------------------------------------------------------
+// Sage follows the app (Shane, 15 Dec 2026: "build it so the app is the master"). Every change Sage holds - a product's name,
+// price, VAT, on/off; a client's name, e-mail, phone, contact, on/off; a company's name, VAT number, address - is put on the
+// sync list by the database, whoever saves it. The server sends the list to Sage every 5 minutes; an admin's save sends it at
+// once. Invoicing → Sage sync shows what is waiting, what Sage refused and what was sent.
+// ------------------------------------------------------------------------------------------------
+const SAGE_KIND = { item: 'Product', customer: 'Client' };
+// After a save: what of it is waiting for Sage (items: product ids, company: its clients), sent now when the user is an admin.
+async function sageFollow(what, saidOk) {
+  const say = (msg, bad) => { if (saidOk !== null || bad) toast(msg, bad); };
+  let ids = what.items || null;
+  try {
+    if (what.company) ids = (await q(sb.from('accounts').select('id').eq('company_id', what.company))).map((a) => a.id);
+    const kind = what.items ? 'item' : 'customer';
+    const waiting = ids && ids.length ? await q(sb.from('sage_sync').select('ref_id').eq('kind', kind).in('ref_id', ids)) : [];
+    if (!waiting.length) { say(saidOk || 'Saved'); return; }
+    if (!isAdmin()) { say(`${saidOk || 'Saved'} · Sage is updated within a few minutes`); return; }
+    say(`${saidOk || 'Saved'} · updating Sage…`);
+    const d = await traysSage('create', { what: 'sync', ...(what.items ? { items: what.items } : { company: what.company }) });
+    const res = d.results || [];
+    const bad = res.filter((x) => x.action === 'problem');
+    if (bad.length) { say(`${saidOk || 'Saved'}, but Sage refused: ${bad[0].name ? bad[0].name + ': ' : ''}${bad[0].error} (Invoicing → Sage sync)`, true); return; }
+    const err = res.find((x) => x.action === 'error');
+    if (err || d.stopped) { say(`${saidOk || 'Saved'} · Sage did not answer now; it is tried again by itself (${err ? err.error : d.stopped})`); return; }
+    const done = res.filter((x) => x.action !== 'same');
+    const one = (x) => x.action === 'created' ? `made in Sage as ${x.code || 'a new customer'}` : x.action === 'linked' ? `linked to Sage ${x.code || ''}`.trim()
+      : `${(x.fields || []).join(', ') || 'details'} updated in Sage`;
+    say(!done.length ? `${saidOk || 'Saved'} · Sage already matches` : done.length === 1 ? `${saidOk || 'Saved'} · ${one(done[0])}` : `${saidOk || 'Saved'} · ${done.length} updated in Sage`);
+    const warn = res.find((x) => x.warn);
+    if (warn) setTimeout(() => toast(warn.warn, true), 2500);
+  } catch (err) {
+    // Saved either way; the change stays on the list and the server sends it.
+    say(`${saidOk || 'Saved'} · Sage not reached now (${err.message || err}); it is tried again by itself`);
+  }
+}
+
+// Refused by Sage, or waiting longer than an hour (the 5-minute send is not running): shown on the Dashboard and Invoicing.
+async function sageSyncStuck(branch) {
+  try {
+    const hourAgo = new Date(Date.now() - 3600e3).toISOString();
+    return await q(sb.from('sage_sync').select('kind,ref_id,problem').eq('branch_id', branch).or(`problem.eq.true,queued_at.lt.${hourAgo}`).limit(500));
+  } catch { return []; }
+}
+function sageSyncBar(stuck, onClick) {
+  if (!stuck || !stuck.length) return '';
+  const bad = stuck.filter((x) => x.problem).length, late = stuck.length - bad;
+  return h('div', { class: 'alertbar click', onclick: onClick },
+    h('b', {}, bad ? `⚠ Sage refused ${bad} change${bad === 1 ? '' : 's'} made in the app` : `⚠ ${late} change${late === 1 ? ' has' : 's have'} been waiting for Sage for over an hour`),
+    h('span', {}, bad && late ? `and ${late} waiting for over an hour` : 'Sage does not match the app until this is sorted out'),
+    h('span', { class: 'spacer' }), h('button', {}, 'Show them'));
+}
+
+// Sends everything waiting, in paced rounds (Sage allows about 100 calls a minute). show(x) gets each result.
+async function sageSyncRun(what, status, show, isGoing) {
+  const recent = [];
+  let n = 0;
+  for (let round = 0; isGoing() && round < 200; round++) {
+    const used = recent.filter(([t]) => Date.now() - t < 60000).reduce((s, [, c]) => s + c, 0);
+    if (used > 40) {
+      const wait = 60000 - (Date.now() - recent.find(([t]) => Date.now() - t < 60000)[0]);
+      for (let s = Math.ceil(wait / 1000); s > 0 && isGoing(); s--) { status.textContent = `Waiting ${s} s for Sage (it allows about 100 calls a minute)… ${n} done`; await new Promise((ok) => setTimeout(ok, 1000)); }
+      continue;
+    }
+    status.replaceChildren(loading(`Sending to Sage… ${n} done`));
+    const r = await traysSage('create', what);
+    recent.push([Date.now(), r.calls || 0]);
+    for (const x of r.results || []) { n++; show(x); }
+    if (r.stopped) throw new Error(r.stopped);
+    if (!r.left || !(r.results || []).length) break;
+  }
+  return n;
+}
+
+const syncWhat = (x) => x.action === 'created' ? 'made in Sage' : x.action === 'linked' ? 'linked' + ((x.fields || []).length ? ' · ' + x.fields.join(', ') : '')
+  : x.action === 'updated' ? (x.fields || []).join(', ') || 'updated' : x.action === 'same' ? 'already the same' : x.action;
+
+// "Make Sage match the app": every product and client compared with Sage; the differences listed, then sent.
+function sageMatch(after) {
+  const body = h('div', {}, loading('Comparing every product and client with Sage…'));
   let go = false;
-  const dlg = dialog('Clients → details in Sage', body, [{ label: 'Close' }]);
+  const dlg = dialog('Make Sage match the app', body, [{ label: 'Close' }]);
   dlg.classList.add('wide');
   dlg.addEventListener('close', () => { go = false; after(); });
-  const row = (x) => h('tr', {}, h('td', {}, x.name), h('td', {}, x.action === 'problem' ? h('span', { class: 'warntext' }, x.error)
-    : x.action === 'updated' ? h('span', {}, h('b', {}, '✓ added '), sageFields(x.fields)) : 'add ' + sageFields(x.fields)));
+  const row = (x) => h('tr', {}, h('td', {}, SAGE_KIND[x.kind] || ''), h('td', {}, x.name), h('td', { class: 'small' }, x.code || ''),
+    h('td', {}, x.action === 'problem' ? h('span', { class: 'warntext' }, x.error) : x.action === 'create' ? 'create in Sage' : x.action === 'update' ? 'change ' + (x.fields || []).join(', ')
+      : x.action === 'error' ? h('span', { class: 'warntext' }, x.error) : h('span', {}, h('b', {}, '✓ '), syncWhat(x)), x.warn ? h('div', { class: 'warntext small' }, x.warn) : null));
   const table = (tb) => h('div', { class: 'tablewrap', style: 'max-height:50vh;overflow:auto;margin-top:8px' },
-    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Client in Sage'), h('th', {}, ''))), tb));
+    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Name in the app'), h('th', {}, 'Sage'), h('th', {}, ''))), tb));
   (async () => {
     let d;
-    try { d = await traysSage('create', { what: 'customers', fix: true, dry: true }); }
+    try { d = await traysSage('create', { what: 'match', dry: true }); }
     catch (err) { body.replaceChildren(h('div', { class: 'warntext' }, err.message || String(err))); return; }
-    if (!d.results.length) { body.replaceChildren(h('p', {}, 'Every linked client already has its details in Sage.')); return; }
+    const todo = d.results.filter((x) => x.action !== 'problem'), bad = d.results.filter((x) => x.action === 'problem');
+    if (!d.results.length) { body.replaceChildren(h('p', {}, `${d.company || 'Sage'} already matches the app: every product and client is the same.`)); return; }
     const status = h('div', { class: 'muted' });
-    const goBtn = h('button', { class: 'primary' }, `Add the missing details to ${d.results.length} in Sage`);
-    body.replaceChildren(h('p', {}, `${d.results.length} client${d.results.length === 1 ? '' : 's'} in ${d.company || 'Sage'} are missing details the app has. Only empty fields are filled in (and an address the app itself wrote is put in the right boxes); nothing typed in Sage is changed.`),
-      h('div', { class: 'btns' }, goBtn, status), table(h('tbody', {}, d.results.map(row))));
+    const goBtn = h('button', { class: 'primary', disabled: !todo.length }, `Send ${todo.length} change${todo.length === 1 ? '' : 's'} to Sage`);
+    body.replaceChildren(h('p', {}, `${todo.length} product${todo.length === 1 ? '' : 's'} / client${todo.length === 1 ? '' : 's'} in ${d.company || 'Sage'} differ from the app. `,
+      'The app is the master: Sage gets the app\'s values (an empty field in the app leaves Sage\'s as it is).',
+      bad.length ? h('span', { class: 'warntext' }, ` ${bad.length} need a look in the app first.`) : ''),
+    h('div', { class: 'btns' }, goBtn, status), table(h('tbody', {}, [...bad, ...todo].map(row))));
     goBtn.addEventListener('click', async () => {
       goBtn.disabled = true; go = true;
-      const tb = h('tbody'), recent = [];
+      const tb = h('tbody');
       let done = 0, problems = 0;
       body.replaceChildren(status, table(tb));
-      for (let round = 0; go && round < 100; round++) {
-        const used = recent.filter(([t]) => Date.now() - t < 60000).reduce((s, [, n]) => s + n, 0);
-        if (used > 40) {
-          const wait = 60000 - (Date.now() - recent.find(([t]) => Date.now() - t < 60000)[0]);
-          for (let s = Math.ceil(wait / 1000); s > 0 && go; s--) { status.textContent = `Waiting ${s} s for Sage (it allows about 100 calls a minute)… ${done} done`; await new Promise((ok) => setTimeout(ok, 1000)); }
-          continue;
-        }
-        status.replaceChildren(loading(`Working… ${done} updated so far`));
-        let r;
-        try { r = await traysSage('create', { what: 'customers', fix: true }); }
-        catch (err) { status.replaceChildren(h('span', { class: 'warntext' }, err.message || String(err))); return; }
-        recent.push([Date.now(), r.calls || 0]);
-        for (const x of r.results) { if (x.action === 'updated') done++; else problems++; tb.append(row(x)); }
-        if (r.stopped) { status.replaceChildren(h('span', { class: 'warntext' }, r.stopped)); return; }
-        if (!r.left) break;
-      }
-      status.replaceChildren(h('b', {}, `${done} updated in Sage`), problems ? h('span', { class: 'warntext' }, ` · ${problems} not (see why below)`) : '', go ? '' : ' · stopped');
+      try {
+        status.replaceChildren(loading('Putting them on the sync list…'));
+        await traysSage('create', { what: 'match' });
+        await sageSyncRun({ what: 'sync' }, status, (x) => { if (x.action === 'problem' || x.action === 'error') problems++; else done++; if (x.action !== 'same') tb.append(row(x)); }, () => go);
+      } catch (err) { status.replaceChildren(h('span', { class: 'warntext' }, (err.message || String(err)) + ' - the rest stays on the list and is sent by itself.')); go = false; return; }
+      status.replaceChildren(h('b', {}, `${done} sent to Sage`), problems ? h('span', { class: 'warntext' }, ` · ${problems} refused (see why below)`) : '', go ? '' : ' · stopped (the rest is sent by itself)');
       go = false;
     });
   })();
+}
+
+// Invoicing → Sage sync: waiting / refused / sent.
+async function sageSyncView(main, head) {
+  const b = state.branchId;
+  const [list, log] = await Promise.all([
+    qAll(() => sb.from('sage_sync_list').select('*').eq('branch_id', b).order('problem', { ascending: false }).order('queued_at')),
+    q(sb.from('sage_sync_log').select('*').eq('branch_id', b).order('at', { ascending: false }).limit(300)),
+  ]);
+  const reload = () => renderTab();
+  const show = state.syncShow || '';
+  const refused = list.filter((x) => x.problem), waiting = list.filter((x) => !x.problem);
+  const weekAgo = new Date(Date.now() - 7 * 864e5).toISOString();
+  const week = log.filter((x) => x.at >= weekAgo && x.action !== 'problem' && x.action !== 'error');
+  const set = (v) => { state.syncShow = state.syncShow === v ? '' : v; reload(); };
+  const t = (v, label, value, cls) => { const el = tile(label, value, () => set(v), cls); if (show === v) el.classList.add('on'); return el; };
+  const retry = async (x, btn) => {
+    btn.disabled = true;
+    try { await q(sb.from('sage_sync').update({ problem: false, next_try: new Date().toISOString() }).eq('kind', x.kind).eq('ref_id', x.ref_id));
+      if (isAdmin()) await sageFollow(x.kind === 'item' ? { items: [x.ref_id] } : { company: (await q(sb.from('accounts').select('company_id').eq('id', x.ref_id).single())).company_id }, 'Sent again');
+      reload(); } catch (err) { fail(err); btn.disabled = false; }
+  };
+  const status = h('span', { class: 'muted small' });
+  const sendNow = h('button', { class: 'primary', disabled: !waiting.length, onclick: async () => {
+    sendNow.disabled = true;
+    try { const n = await sageSyncRun({ what: 'sync' }, status, () => {}, () => true); toast(`${n} sent to Sage`); } catch (err) { fail(err); }
+    reload();
+  } }, 'Send the waiting ones now');
+  const qRows = (show === 'refused' ? refused : show === 'waiting' ? waiting : list);
+  const parts = [];
+  if (show !== 'sent') {
+    parts.push(h('div', { class: 'panel' }, h('div', { class: 'head' }, show === 'refused' ? 'Refused by Sage' : show === 'waiting' ? 'Waiting to go to Sage' : 'Not in Sage yet', h('span', { class: 'spacer' }),
+      h('span', { class: 'muted' }, `${qRows.length}`)),
+      qRows.length ? h('div', { class: 'tablewrap' }, h('table', {},
+        h('thead', {}, h('tr', {}, h('th', {}, ''), h('th', {}, 'Name'), h('th', { class: 'hide-sm' }, 'Sage'), h('th', {}, 'Changed'), h('th', {}, 'Status'), isAdmin() ? h('th', {}, '') : null)),
+        h('tbody', {}, qRows.map((x) => h('tr', { class: x.problem ? 'overdue' : '' },
+          h('td', {}, SAGE_KIND[x.kind]), h('td', {}, x.name || (x.gone ? `(deleted ${SAGE_KIND[x.kind].toLowerCase()})` : '')), h('td', { class: 'hide-sm small' }, x.sage_ref || ''),
+          h('td', { class: 'small' }, x.why || '', h('div', { class: 'muted' }, fmtStamp(x.queued_at))),
+          h('td', { class: 'small' }, x.problem ? h('span', { class: 'warntext' }, x.last_error || 'refused')
+            : x.tries ? h('span', {}, `Sage did not answer (${x.tries}×), trying again ${fmtStamp(x.next_try)}`, h('div', { class: 'muted' }, x.last_error || '')) : 'waiting (sent within 5 minutes)'),
+          isAdmin() ? h('td', {}, x.problem ? h('button', { onclick: (e) => retry(x, e.target) }, 'Try again') : '') : null))))) : h('div', { class: 'empty' }, 'Nothing waiting: Sage matches every change made in the app.')));
+  }
+  if (!show || show === 'sent') {
+    const rows = show === 'sent' ? week : log.slice(0, 100);
+    parts.push(h('div', { class: 'panel' }, h('div', { class: 'head' }, show === 'sent' ? 'Sent to Sage in the last 7 days' : 'Last sent to Sage', h('span', { class: 'spacer' }), h('span', { class: 'muted' }, `${rows.length}`)),
+      rows.length ? h('div', { class: 'tablewrap' }, h('table', {},
+        h('thead', {}, h('tr', {}, h('th', {}, 'When'), h('th', {}, ''), h('th', {}, 'Name'), h('th', { class: 'hide-sm' }, 'Sage'), h('th', {}, 'What'), h('th', { class: 'hide-sm' }, 'By'))),
+        h('tbody', {}, rows.map((x) => h('tr', {}, h('td', { class: 'small' }, fmtStamp(x.at)), h('td', {}, SAGE_KIND[x.kind] || ''), h('td', {}, x.name || ''),
+          h('td', { class: 'hide-sm small' }, x.sage_ref || ''),
+          h('td', { class: 'small' }, x.action === 'problem' || x.action === 'error' ? h('span', { class: 'warntext' }, x.error || x.action) : [syncWhat({ action: x.action, fields: x.fields ? x.fields.split(', ') : [] }),
+            x.error ? h('div', { class: 'warntext' }, x.error) : null]),
+          h('td', { class: 'hide-sm small' }, x.by_name || 'automatic')))))) : h('div', { class: 'empty' }, 'Nothing sent yet.')));
+  }
+  main.replaceChildren(...head,
+    h('div', { class: 'help muted' }, 'The app is the master copy of products and clients: change them here, never in Sage. Every change Sage holds ',
+      '(product name, price, VAT, on/off; client name, e-mail, phone, contact, on/off; company name, VAT number, address) goes to Sage by itself within 5 minutes, ',
+      'at once when an admin saves it. Anything typed on a customer or item in Sage is overwritten the next time it changes in the app. ',
+      'Refused = Sage said no (the reason is shown): fix it in the app, or "Try again". Payments, credit notes and credit limits are still done in Sage.'),
+    sageSyncBar(refused.length ? refused : [], () => set('refused')),
+    h('div', { class: 'tiles' }, t('waiting', 'Waiting', waiting.length), t('refused', 'Refused by Sage', refused.length, refused.length ? 'warn' : null), t('sent', 'Sent in the last 7 days', week.length)),
+    isAdmin() ? h('div', { class: 'toolbar' }, sendNow, status, h('span', { class: 'spacer' }), h('button', { onclick: () => sageMatch(reload) }, 'Make Sage match the app…')) : '',
+    ...parts);
 }
 
 // Sage set-up for the branch: which Sage company, each product's Sage item, each client's Sage customer.
@@ -2374,7 +2493,7 @@ async function sageSetup(after) {
       const missing = [...inputs.values()].filter((x) => !x.inp.value.trim()).length;
       const missingActive = live.filter((p) => p.active && !(p.accounting_ref || '').trim()).length;
       parts.push(h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, `Products → Sage items (${live.length - missing} of ${live.length} have a code)`), list,
-        h('div', { class: 'small muted' }, 'A product without a code is made in Sage when it is saved (admins), or at the latest when its first invoice is sent: linked to the Sage item with the same name, else the next DF code.'),
+        h('div', { class: 'small muted' }, 'The app is the master: a new product is made in Sage by itself (linked to the Sage item with the same name, else the next DF code), and a change to a product\'s name, price, VAT or on/off goes to Sage within 5 minutes (Invoicing → Sage sync).'),
         h('div', { class: 'btns' },
           missingActive ? h('button', { class: 'primary', onclick: () => { dlg.close(); sageCreate('items', after); } }, `Create the ${missingActive} missing in Sage…`) : null,
           suggest.length ? h('button', { onclick: (e) => { for (const x of suggest) { x.inp.value = byDesc.get(x.p.name.trim().toLowerCase()).code; x.st.replaceChildren(stateOf(x.p, x.inp.value)); } e.target.disabled = true; } },
@@ -2400,14 +2519,14 @@ async function sageSetup(after) {
         h('div', { class: 'small muted' }, 'Every client is its own customer in Sage (its own statement). Name in Sage: the company\'s name, or "Company - Client" when the company has more than one client.'),
         h('ul', {},
           h('li', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showList('Linked to a Sage customer', linked); } }, `${linked.length} linked`),
-            linked.length ? [' ', h('button', { onclick: () => { dlg.close(); sageFixCustomers(after); } }, 'Fill in missing details in Sage…')] : null),
+            linked.length ? [' ', h('button', { onclick: () => { dlg.close(); sageMatch(after); } }, 'Make Sage match the app…')] : null),
           match.length ? h('li', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showList('Same name already in Sage', match); } }, `${match.length} have the same name in Sage`), ' ',
             h('button', { onclick: async (e) => {
               e.target.disabled = true; custMsg.textContent = 'Linking…';
               try { for (const a of match) { const c = custByName.get(a.sage_name.trim().toLowerCase()); await q(sb.from('accounts').update({ accounting_ref: c.id, sage_customer_name: c.name }).eq('id', a.account_id)); }
                 custMsg.textContent = `${match.length} linked.`; } catch (err) { fail(err); custMsg.textContent = ''; e.target.disabled = false; }
             } }, 'Link them'), ' ', custMsg) : null,
-          h('li', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showList('Not in Sage yet', create); } }, `${create.length} not in Sage yet`), ': created there with their first quote, or now: ',
+          h('li', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showList('Not in Sage yet', create); } }, `${create.length} not in Sage yet`), ': created there by themselves within 5 minutes, or now: ',
             create.length ? h('button', { class: 'primary', onclick: () => { dlg.close(); sageCreate('customers', after); } }, `Create the ${create.length} in Sage…`) : null),
           gone.length ? h('li', { class: 'warntext' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showList('Linked to a customer no longer in Sage', gone); } }, `${gone.length} linked to a customer that is no longer in Sage`)) : null)));
     }
@@ -2586,7 +2705,7 @@ async function sageLog(main, mStart, mEnd, head) {
 
 async function viewInvoicing(main) {
   const today = isoToday(), b = state.branchId;
-  const mode = ['overdue', 'log'].includes(state.invMode) ? state.invMode : 'month';
+  const mode = ['overdue', 'log', 'sync'].includes(state.invMode) ? state.invMode : 'month';
   if (!state.invMonth) state.invMonth = today.slice(0, 8) + '01';
   const mStart = state.invMonth, mEnd = addDays(addDays(mStart, 32).slice(0, 8) + '01', -1);
   const reload = () => renderTab();
@@ -2595,11 +2714,14 @@ async function viewInvoicing(main) {
   const modeBtn = (m, label) => h('button', { class: m === mode ? 'primary' : '', onclick: () => { state.invMode = m; renderTab(); } }, label);
   const head = (overdue) => [
     h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Invoicing'),
-      mode !== 'overdue' ? [h('button', { onclick: () => goMonth(-1) }, '‹'), h('b', { class: 'monthname' }, invMonth(mStart)), h('button', { onclick: () => goMonth(1) }, '›'),
+      mode !== 'overdue' && mode !== 'sync' ? [h('button', { onclick: () => goMonth(-1) }, '‹'), h('b', { class: 'monthname' }, invMonth(mStart)), h('button', { onclick: () => goMonth(1) }, '›'),
         mStart !== today.slice(0, 8) + '01' ? h('button', { onclick: () => { state.invMonth = null; renderTab(); } }, 'This month') : null] : null,
-      h('span', { class: 'seg' }, modeBtn('month', 'Invoices'), modeBtn('overdue', `Overdue${overdue && overdue.length ? ' (' + overdue.length + ')' : ''}`), modeBtn('log', 'Sage log')),
+      h('span', { class: 'seg' }, modeBtn('month', 'Invoices'), modeBtn('overdue', `Overdue${overdue && overdue.length ? ' (' + overdue.length + ')' : ''}`), modeBtn('log', 'Sage log'),
+        modeBtn('sync', `Sage sync${stuck.length ? ' (' + stuck.length + ')' : ''}`)),
       h('span', { class: 'spacer' }), isAdmin() ? h('button', { onclick: () => sageSetup(reload) }, '⚙ Sage setup') : null)];
-  if (mode === 'log') return sageLog(main, mStart, mEnd, head(await qAll(overdueQ)));
+  const stuck = await sageSyncStuck(b);
+  if (mode === 'log') return sageLog(main, mStart, mEnd, [...head(await qAll(overdueQ)), sageSyncBar(stuck, () => { state.invMode = 'sync'; renderTab(); })]);
+  if (mode === 'sync') return sageSyncView(main, head(await qAll(overdueQ)));
 
   const sel = 'branch_id,invoice_key,account_id,account_name,company_id,company_name,location_id,location_name,frequency,period_from,period_to,ready_on,deliveries,locations,'
     + 'total_excl,vat,total_incl,invoice_email,reference,has_address,open_deliveries,open_excl,open_vat,open_incl,first_open,checking,changed,docs';
@@ -2728,7 +2850,7 @@ async function viewInvoicing(main) {
         'deliveries added afterwards show as "still to send" and go on another quote. Once the invoice day has passed, anything not in Sage shows as overdue. ',
         sageSet ? `Quotes go to Sage (${sageSet.company_name}) while this is being built. ` : 'Sage is not set up for this branch yet (⚙ Sage setup). ',
         'Zoho Creator / Books still makes the real invoices until 1 March 2027. Tap an invoice to see its lines.']),
-    overdueBar, tiles,
+    overdueBar, sageSyncBar(stuck, () => { state.invMode = 'sync'; renderTab(); }), tiles,
     h('div', { class: 'toolbar' }, showBar, h('span', { class: 'spacer' }), search),
     canSend ? h('div', { class: 'toolbar' }, sendBtn) : '',
     box);
