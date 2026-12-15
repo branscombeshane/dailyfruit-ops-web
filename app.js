@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-15.6';
+const APP_VERSION = '2026-12-15.7';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -78,6 +78,28 @@ function dialog(title, body, actions) {
 }
 const logo = () => h('img', { class: 'logo', src: 'icons/daily-fruit-logo.png?v=1', alt: 'Daily Fruit' });
 const field = (label, input) => h('label', { class: 'field' }, label, input);
+// Names follow Sage's rules (Shane 15 Dec 2026: the app and Sage always hold the same name). The database cleans every name on
+// save (app.sage_text); this copy shows the person the cleaned name as soon as they leave the box. Keep the three in step:
+// app.sage_text (migration 20261215210000), sageText (packing/trays.ts) and this.
+const sageClean = (v) => String(v ?? '').normalize('NFKD').replace(/[̀-ͯ]/g, '')
+  .replace(/[‘’‚‛`´]/g, "'").replace(/[“”"]/g, "'").replace(/[‒-―−]/g, '-')
+  .replace(/\(\s*pty\s*\)/gi, 'Pty')
+  .replace(/\s*\(\s*([^()]*?)\s*\)/g, (_m, inner) => (inner ? ' - ' + inner : ''))
+  .replace(/[^A-Za-z0-9 _.%,@:;/\\!&+?$=*'-]/g, ' ')
+  .replace(/\s+/g, ' ').replace(/^[\s-]+|[\s-]+$/g, '').replace(/( - )+/g, ' - ');
+const SAGE_CHARS = "Letters, numbers, spaces and _ . % , @ : ; / \\ ! & - + ? $ = * ' only (Sage's rule): brackets become \" - \", accents and other signs are dropped.";
+/** A name box that follows Sage's rules: cleaned when the person leaves it, with a note saying what changed. */
+function sageNameBox(input) {
+  const note = h('div', { class: 'muted small', style: 'display:none;margin-top:3px' });
+  const fix = () => {
+    const was = input.value, now = sageClean(was);
+    if (was.trim() && now !== was.trim()) { input.value = now; note.textContent = `Changed to "${now}" so it matches Sage. ${SAGE_CHARS}`; note.style.display = ''; }
+    else if (!was.trim() || now === was) note.style.display = 'none';
+  };
+  input.addEventListener('change', fix);
+  input.title = SAGE_CHARS;
+  return h('span', { style: 'display:block' }, input, note);
+}
 
 // ------------------------------------------------------------------------------------------------
 // Sign in
@@ -1530,10 +1552,10 @@ async function newCustomer(after) {
   same.addEventListener('change', () => { otherAddr.style.display = same.checked ? 'none' : 'grid'; });
   dialog('New customer', h('div', { style: 'display:grid;gap:10px' },
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-co' }, 'Company'), 'the business, its address goes on the invoices'),
-    h('div', { class: 'grid2' }, field('Company name', name), field('VAT number', vatNo)),
+    h('div', { class: 'grid2' }, field('Company name', sageNameBox(name)), field('VAT number', vatNo)),
     field('Address (on the invoices)', b1), field('Address line 2', b2), h('div', { class: 'grid2' }, field('City', bcity), field('Postcode', bpc)),
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-cl' }, 'Client'), 'who gets the invoices (the company itself, or e.g. a department or person)'),
-    h('div', { class: 'grid2' }, field('Client name (on the invoices)', accName), field('Contact number', phone)),
+    h('div', { class: 'grid2' }, field('Client name (on the invoices)', sageNameBox(accName)), field('Contact number', phone)),
     h('div', { class: 'grid2' }, field('E-mail for invoices and statements', email), field('Invoiced', newFreq)),
     h('div', { class: 'formsec' }, h('span', { class: 'kind k-lo' }, 'Location'), 'where we deliver'),
     field('Location name', locName), h('label', {}, same, ' Deliver to the company address'), otherAddr,
@@ -1572,7 +1594,7 @@ function editCompany(c, after) {
   const l1 = h('input', { value: c.billing_line1 || '' }), l2 = h('input', { value: c.billing_line2 || '' });
   const city = h('input', { value: c.billing_city || '' }), pc = h('input', { value: c.billing_postcode || '' });
   const active = h('input', { type: 'checkbox', checked: c.active });
-  dialog('Edit company', h('div', { style: 'display:grid;gap:10px' }, field('Name', name),
+  dialog('Edit company', h('div', { style: 'display:grid;gap:10px' }, field('Name', sageNameBox(name)),
     field('VAT number', vatNo),
     h('div', { class: 'small muted' }, 'How often invoices go out is set per client (Edit client).'),
     field('Address (on the invoices)', l1), field('Address line 2', l2), h('div', { class: 'grid2' }, field('City', city), field('Postcode', pc)),
@@ -1620,7 +1642,7 @@ function editAccount(company, a, contacts, after) {
   } }] : [];
   dialog(a.id ? 'Edit client' : 'New client', h('div', { style: 'display:grid;gap:10px' },
     h('div', { class: 'muted small' }, `A client of ${company.name} gets their own invoices and statement.`),
-    h('div', { class: 'grid2' }, field('Client name (on the invoice and statement)', name), field('Contact number', phone)),
+    h('div', { class: 'grid2' }, field('Client name (on the invoice and statement)', sageNameBox(name)), field('Contact number', phone)),
     h('div', { class: 'grid2' }, field('Invoices and statements e-mailed to', email), field('Reference on the invoice', ref)),
     field('Invoiced', freq),
     h('div', { class: 'small muted' }, 'Its locations are lines on one invoice (every delivery day, weekly Monday to Friday, or monthly). A location that needs its own invoice: tick "Own invoice" on that location.'),
@@ -1882,7 +1904,7 @@ function editProduct(p, items, after) {
   };
   (p.product_items || []).forEach((x) => addRow(x.item_id, x.quantity));
   if (!p.id) addRow(null, 1);
-  dialog(p.id ? 'Edit product' : 'New product', h('div', { style: 'display:grid;gap:10px' }, field('Name', name),
+  dialog(p.id ? 'Edit product' : 'New product', h('div', { style: 'display:grid;gap:10px' }, field('Name', sageNameBox(name)),
     h('div', { class: 'grid2' }, field('Price (per unit, excl. VAT)', price), field('VAT', vat)),
     field('Sage item code (for invoices)', sageCode),
     h('div', { class: 'field' }, 'What is in one unit', rows, h('button', { type: 'button', onclick: () => addRow(null, 1) }, '+ Add fruit')),
