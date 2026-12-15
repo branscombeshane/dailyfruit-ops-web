@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-15.3';
+const APP_VERSION = '2026-12-15.4';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -2273,6 +2273,56 @@ function sageCreate(what, after) {
   })();
 }
 
+// Clients already in Sage: fill in what Sage is missing (contact person, e-mail, phone, VAT number, address in the right boxes).
+// Nothing Sage already holds is overwritten; an address typed in Sage by hand is left alone.
+const SAGE_FIELD = { ContactName: 'contact', Email: 'e-mail', Telephone: 'phone', TaxReference: 'VAT number' };
+const sageFields = (f) => [...new Set((f || []).map((k) => SAGE_FIELD[k] || 'address'))].join(', ');
+function sageFixCustomers(after) {
+  const body = h('div', {}, loading('Comparing every linked client with Sage…'));
+  let go = false;
+  const dlg = dialog('Clients → details in Sage', body, [{ label: 'Close' }]);
+  dlg.classList.add('wide');
+  dlg.addEventListener('close', () => { go = false; after(); });
+  const row = (x) => h('tr', {}, h('td', {}, x.name), h('td', {}, x.action === 'problem' ? h('span', { class: 'warntext' }, x.error)
+    : x.action === 'updated' ? h('span', {}, h('b', {}, '✓ added '), sageFields(x.fields)) : 'add ' + sageFields(x.fields)));
+  const table = (tb) => h('div', { class: 'tablewrap', style: 'max-height:50vh;overflow:auto;margin-top:8px' },
+    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Client in Sage'), h('th', {}, ''))), tb));
+  (async () => {
+    let d;
+    try { d = await traysSage('create', { what: 'customers', fix: true, dry: true }); }
+    catch (err) { body.replaceChildren(h('div', { class: 'warntext' }, err.message || String(err))); return; }
+    if (!d.results.length) { body.replaceChildren(h('p', {}, 'Every linked client already has its details in Sage.')); return; }
+    const status = h('div', { class: 'muted' });
+    const goBtn = h('button', { class: 'primary' }, `Add the missing details to ${d.results.length} in Sage`);
+    body.replaceChildren(h('p', {}, `${d.results.length} client${d.results.length === 1 ? '' : 's'} in ${d.company || 'Sage'} are missing details the app has. Only empty fields are filled in (and an address the app itself wrote is put in the right boxes); nothing typed in Sage is changed.`),
+      h('div', { class: 'btns' }, goBtn, status), table(h('tbody', {}, d.results.map(row))));
+    goBtn.addEventListener('click', async () => {
+      goBtn.disabled = true; go = true;
+      const tb = h('tbody'), recent = [];
+      let done = 0, problems = 0;
+      body.replaceChildren(status, table(tb));
+      for (let round = 0; go && round < 100; round++) {
+        const used = recent.filter(([t]) => Date.now() - t < 60000).reduce((s, [, n]) => s + n, 0);
+        if (used > 40) {
+          const wait = 60000 - (Date.now() - recent.find(([t]) => Date.now() - t < 60000)[0]);
+          for (let s = Math.ceil(wait / 1000); s > 0 && go; s--) { status.textContent = `Waiting ${s} s for Sage (it allows about 100 calls a minute)… ${done} done`; await new Promise((ok) => setTimeout(ok, 1000)); }
+          continue;
+        }
+        status.replaceChildren(loading(`Working… ${done} updated so far`));
+        let r;
+        try { r = await traysSage('create', { what: 'customers', fix: true }); }
+        catch (err) { status.replaceChildren(h('span', { class: 'warntext' }, err.message || String(err))); return; }
+        recent.push([Date.now(), r.calls || 0]);
+        for (const x of r.results) { if (x.action === 'updated') done++; else problems++; tb.append(row(x)); }
+        if (r.stopped) { status.replaceChildren(h('span', { class: 'warntext' }, r.stopped)); return; }
+        if (!r.left) break;
+      }
+      status.replaceChildren(h('b', {}, `${done} updated in Sage`), problems ? h('span', { class: 'warntext' }, ` · ${problems} not (see why below)`) : '', go ? '' : ' · stopped');
+      go = false;
+    });
+  })();
+}
+
 // Sage set-up for the branch: which Sage company, each product's Sage item, each client's Sage customer.
 // Veg / Pyroca / Blendid: Packing imports their Sage invoices as orders, so tray documents must never go there (the server refuses too).
 const SAGE_OTHER = new Set(['804613', '562531', '561989']);
@@ -2348,7 +2398,8 @@ async function sageSetup(after) {
       parts.push(h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Clients → Sage customers'),
         h('div', { class: 'small muted' }, 'Every client is its own customer in Sage (its own statement). Name in Sage: the company\'s name, or "Company - Client" when the company has more than one client.'),
         h('ul', {},
-          h('li', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showList('Linked to a Sage customer', linked); } }, `${linked.length} linked`)),
+          h('li', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showList('Linked to a Sage customer', linked); } }, `${linked.length} linked`),
+            linked.length ? [' ', h('button', { onclick: () => { dlg.close(); sageFixCustomers(after); } }, 'Fill in missing details in Sage…')] : null),
           match.length ? h('li', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showList('Same name already in Sage', match); } }, `${match.length} have the same name in Sage`), ' ',
             h('button', { onclick: async (e) => {
               e.target.disabled = true; custMsg.textContent = 'Linking…';
