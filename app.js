@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-15.4';
+const APP_VERSION = '2026-12-15.5';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -2223,7 +2223,8 @@ function sageCreate(what, after) {
     h('td', {}, x.action === 'problem' ? h('span', { class: 'warntext' }, x.error)
       : x.action === 'link' ? `link to ${what === 'items' ? x.code : 'the Sage customer with this name'}`
         : x.action === 'create' ? (what === 'items' ? h('span', {}, 'create as ', h('b', {}, x.code)) : 'create in Sage')
-          : x.action === 'linked' ? h('span', {}, '✓ linked ', what === 'items' ? x.code : '') : h('span', {}, h('b', {}, '✓ created'), what === 'items' ? ' ' + x.code : '')));
+          : x.action === 'linked' ? h('span', {}, '✓ linked ', what === 'items' ? x.code : '') : h('span', {}, h('b', {}, '✓ created'), what === 'items' ? ' ' + x.code : '',
+            x.warn ? h('div', { class: 'warntext small' }, x.warn) : null)));
   const table = (rows) => h('div', { class: 'tablewrap', style: 'max-height:50vh;overflow:auto;margin-top:8px' },
     h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, noun[0][0].toUpperCase() + noun[0].slice(1)), what === 'items' ? h('th', {}, 'VAT') : null, h('th', {}, 'In Sage'))), h('tbody', {}, rows)));
   (async () => {
