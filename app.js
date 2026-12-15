@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-14.1';
+const APP_VERSION = '2026-12-15.1';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -2468,13 +2468,12 @@ async function viewInvoicing(main) {
 
   const sel = 'branch_id,invoice_key,account_id,account_name,company_id,company_name,location_id,location_name,frequency,period_from,period_to,ready_on,deliveries,locations,'
     + 'total_excl,vat,total_incl,invoice_email,reference,has_address,open_deliveries,open_excl,open_vat,open_incl,first_open,checking,changed,docs';
-  const [due, overdue, accs, noClient, sageSet] = await Promise.all([
+  const [due, overdue, accs, sageSet] = await Promise.all([
     qAll(() => { const x = sb.from('invoices_due').select(sel).eq('branch_id', b);
       return (mode === 'overdue' ? x.gt('open_deliveries', 0).lt('ready_on', today) : x.gte('period_to', mStart).lte('period_to', mEnd))
         .order('ready_on').order('company_name').order('account_name').order('invoice_key').order('period_from'); }),
     qAll(overdueQ),
     qAll(() => sb.from('accounts').select('id,name,invoice_frequency,invoice_email,companies(name)').eq('branch_id', b).eq('active', true).order('name')),
-    qAll(() => sb.from('locations').select('id,name,companies(name)').eq('branch_id', b).eq('active', true).is('account_id', null).order('name')),
     q(sb.from('sage_settings').select('company_name,doc_kind').eq('branch_id', b).maybeSingle()),
   ]);
   const coName = (a) => (a.companies && a.companies.name) || '';
@@ -2507,31 +2506,31 @@ async function viewInvoicing(main) {
     dlg.addEventListener('close', () => { if (changed) reload(); });
     draw();
   };
-  const noClientDialog = () => dialog(`Locations without a client (${noClient.length})`, h('div', {},
-    h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Their deliveries cannot be invoiced to anyone. Customers → the location → Edit location → choose its client.'),
-    h('table', {}, h('tbody', {}, noClient.map((l) => h('tr', {}, h('td', {}, coName(l)), h('td', {}, l.name)))))), [{ label: 'Close' }]);
-  const noEmail = accs.filter((a) => !a.invoice_email);
-  const noEmailDialog = () => dialog(`Clients with no invoice e-mail (${noEmail.length})`, h('div', {},
-    h('div', { class: 'small muted', style: 'margin-bottom:8px' }, 'Customers → the client → Edit client → "Invoices and statements e-mailed to".'),
-    h('table', {}, h('tbody', {}, noEmail.map((a) => h('tr', {}, h('td', {}, coName(a)), h('td', {}, a.name)))))), [{ label: 'Close' }]);
-
   const count = (f) => accs.filter((a) => a.invoice_frequency === f).length;
   const sum = (list, k) => list.reduce((t, r) => t + Number(r[k] || 0), 0);
-  const sentRows = due.filter((r) => invState(r, today) === 'sent'), openRows = due.filter((r) => r.open_deliveries > 0);
-  const changedRows = due.filter((r) => r.changed > 0), checkRows = due.filter((r) => r.checking > 0);
-  const setShow = (v) => { state.invShow = v; draw(); showBar.querySelectorAll('button').forEach((x) => x.classList.toggle('primary', x.dataset.v === v)); };
-  const tiles = h('div', { class: 'tiles' },
-    INV_FREQ.map(([f, l]) => tile(l, count(f), () => freqDialog(f))),
-    mode === 'month' ? [tile('In Sage', `${sentRows.length} of ${due.length}`, () => setShow('sent')), tile('Still to send', money(sum(openRows, 'open_incl')), () => setShow('open'), openRows.length ? null : null)] : null,
-    changedRows.length ? tile('Changed since sent', changedRows.length, () => setShow('changed'), 'warn') : null,
-    checkRows.length ? tile('Waiting on a check in Sage', checkRows.length, () => setShow('check'), 'warn') : null,
-    noClient.length ? tile('Locations without a client', noClient.length, noClientDialog, 'warn') : null,
-    noEmail.length ? tile('Clients with no invoice e-mail', noEmail.length, noEmailDialog, 'warn') : null);
+  // Tiles filter the list below (tap again, or "All", to clear). One filter at a time: f:<frequency>, sent, open, changed,
+  // check, noclient, noemail.
+  const FILTERS = {
+    sent: (r) => invState(r, today) === 'sent', open: (r) => r.open_deliveries > 0, changed: (r) => r.changed > 0, check: (r) => r.checking > 0,
+    noclient: (r) => !r.account_id, noemail: (r) => r.account_id && !r.invoice_email };
+  const match = (f, r) => (!f ? true : f.startsWith('f:') ? r.frequency === f.slice(2) : FILTERS[f] ? FILTERS[f](r) : true);
+  const setShow = (v) => { state.invShow = state.invShow === v && v ? '' : v; draw(); };
+  const tiles = h('div', { class: 'tiles' });
+  const drawTiles = () => {
+    const cur = state.invShow || '';
+    const t = (v, label, value, sub, cls) => { const el = tile(label, value, () => setShow(v), cls); if (sub) el.append(h('div', { class: 'muted small' }, sub)); if (cur === v) el.classList.add('on'); return el; };
+    const n = (f) => due.filter((r) => match(f, r)).length;
+    tiles.replaceChildren(
+      ...INV_FREQ.map(([f, l]) => t('f:' + f, l, n('f:' + f), `${count(f)} client${count(f) === 1 ? '' : 's'}`)),
+      ...(mode === 'month' ? [t('sent', 'In Sage', `${n('sent')} of ${due.length}`), t('open', 'Still to send', money(sum(due.filter(FILTERS.open), 'open_incl')), `${n('open')} invoice${n('open') === 1 ? '' : 's'}`)] : []),
+      ...[['changed', 'Changed since sent'], ['check', 'Waiting on a check in Sage'], ['noclient', 'Locations without a client'], ['noemail', 'Clients with no invoice e-mail']]
+        .filter(([v]) => n(v) || cur === v).map(([v, l]) => t(v, l, n(v), null, 'warn')));
+  };
 
   const overdueBar = overdue.length && mode !== 'overdue' ? h('div', { class: 'alertbar click', onclick: () => { state.invMode = 'overdue'; renderTab(); } },
     h('b', {}, `⚠ ${overdue.length} invoice${overdue.length === 1 ? ' is' : 's are'} past the invoice day with deliveries not in Sage`),
     h('span', {}, `${money(sum(overdue, 'open_incl'))} · oldest delivery ${shortDay(overdue.reduce((m, r) => (r.first_open < m ? r.first_open : m), overdue[0].first_open))}`),
-    h('span', { class: 'spacer' }), h('button', {}, 'Show them')) : null;
+    h('span', { class: 'spacer' }), h('button', {}, 'Show them')) : '';
 
   const canSend = isAdmin() && !!sageSet;
   const picked = new Set();
@@ -2539,7 +2538,7 @@ async function viewInvoicing(main) {
   const sendable = (r) => r.account_id && (r.open_deliveries > 0 || r.checking > 0);
   const search = h('input', { type: 'search', placeholder: 'Search company or client', value: state.invSearch || '' });
   const showBar = h('span', { class: 'seg' }, [['', 'All'], ['open', 'Still to send'], ['sent', 'In Sage']].map(([v, l]) =>
-    h('button', { class: v === (state.invShow || '') ? 'primary' : '', 'data-v': v, onclick: () => setShow(v) }, l)));
+    h('button', { 'data-v': v, onclick: () => { state.invShow = v; draw(); } }, l)));
   const sendBtn = h('button', { class: 'primary', disabled: true, onclick: () => sendPicked(due.filter((r) => picked.has(k(r))), reload) }, 'Send to Sage as quotes');
   const updSend = () => { sendBtn.disabled = !picked.size; sendBtn.textContent = picked.size ? `Send ${picked.size} to Sage as quote${picked.size === 1 ? '' : 's'}` : 'Send to Sage as quotes'; };
   const box = h('div');
@@ -2574,13 +2573,16 @@ async function viewInvoicing(main) {
   const draw = () => {
     state.invSearch = search.value;
     const s = search.value.trim().toLowerCase(), show = state.invShow || '';
-    const rows = due.filter((r) => (!show || (show === 'open' ? r.open_deliveries > 0 : show === 'sent' ? invState(r, today) === 'sent' : show === 'changed' ? r.changed > 0 : r.checking > 0))
+    drawTiles();
+    showBar.querySelectorAll('button').forEach((x) => x.classList.toggle('primary', x.dataset.v === show));
+    const rows = due.filter((r) => match(show, r)
       && (!s || `${r.company_name} ${r.account_name || ''} ${r.location_name || ''}`.toLowerCase().includes(s)));
     const parts = mode === 'overdue' ? (rows.length ? [section('Past the invoice day, not (all) in Sage', rows)] : [])
       : INV_FREQ.map(([f, l]) => [f, l, rows.filter((r) => r.frequency === f)]).filter(([, , list]) => list.length).map(([f, l, list]) =>
-        section(`${l}${f === 'monthly' || f === 'manual' ? ' · ' + invMonth(mStart) : ''}`, list));
+        section([`${l}${f === 'monthly' || f === 'manual' ? ' · ' + invMonth(mStart) : ''}`,
+          h('button', { class: 'link small', style: 'margin-left:10px', onclick: () => freqDialog(f) }, 'change clients\' invoicing')], list));
     box.replaceChildren(...(parts.length ? parts : [h('div', { class: 'panel' }, h('div', { class: 'empty' },
-      mode === 'overdue' ? 'Nothing overdue: every invoice past its invoice day is in Sage.' : due.length ? 'Nothing matches.' : 'No deliveries to invoice in this month.'))]));
+      mode === 'overdue' ? 'Nothing overdue: every invoice past its invoice day is in Sage.' : due.length ? 'No invoices match this filter.' : 'No deliveries to invoice in this month.'))]));
   };
   search.addEventListener('input', debounce(draw, 150));
   main.replaceChildren(...head(overdue),
