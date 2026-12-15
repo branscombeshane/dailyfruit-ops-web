@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-15.2';
+const APP_VERSION = '2026-12-15.3';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1894,16 +1894,20 @@ function editProduct(p, items, after) {
       : await q(sb.from('products').insert({ ...row, branch_id: state.branchId }).select('id').single());
     await q(sb.from('product_items').delete().eq('product_id', saved.id));
     if (make.length) await q(sb.from('product_items').insert(make.map((m) => ({ ...m, product_id: saved.id, branch_id: state.branchId }))));
-    // No Sage code: make it in Sage now (linked if Sage already has an item with this name, else the next DF code), so a new
-    // product never holds up invoicing. Sending its first invoice to Sage does the same if this could not be done here.
-    if (!row.accounting_ref && row.active && isAdmin()) {
-      toast('Saved · making it in Sage…');
+    // Sage follows the app (Shane, 15 Dec 2026). No code: made in Sage now (linked if Sage already has an item with this name,
+    // else the next DF code); sending its first invoice does the same if this could not be done here. Linked and the name, price
+    // or VAT changed: that Sage item's name / price / tax type are updated.
+    const edited = p.id && row.accounting_ref && (row.name !== p.name || Number(row.price) !== Number(p.price) || row.vat_type !== p.vat_type);
+    if (isAdmin() && ((!row.accounting_ref && row.active) || edited)) {
+      toast(edited ? 'Saved · updating it in Sage…' : 'Saved · making it in Sage…');
+      const later = row.accounting_ref ? '(change it in Sage by hand)' : '(it is made when its first invoice is sent)';
       try {
-        const d = await traysSage('create', { what: 'items', ids: [saved.id] });
+        const d = await traysSage('create', { what: 'items', ids: [p.id || saved.id], update: !!edited });
         const m = (d.results || [])[0];
-        if (m && (m.action === 'created' || m.action === 'linked')) toast(`Saved · ${m.action === 'created' ? 'made in Sage as' : 'linked to Sage item'} ${m.code}`);
-        else toast(`Saved, but not in Sage yet: ${m ? m.error : d.left ? 'Sage is busy' : 'no answer'} (it is made when its first invoice is sent)`, true);
-      } catch (err) { toast(`Saved, but not in Sage yet: ${err.message || err} (it is made when its first invoice is sent)`, true); }
+        const said = { created: 'made in Sage as', linked: 'linked to Sage item', updated: 'updated in Sage:', same: 'Sage already matches:' };
+        if (m && said[m.action]) toast(`Saved · ${said[m.action]} ${m.code}`);
+        else toast(`Saved, but Sage not updated: ${m ? m.error : d.stopped || (d.left ? 'Sage is busy' : 'no answer')} ${later}`, true);
+      } catch (err) { toast(`Saved, but Sage not updated: ${err.message || err} ${later}`, true); }
     } else toast('Saved');
     await after();
   } }]);
