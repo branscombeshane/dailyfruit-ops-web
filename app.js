@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-15.1';
+const APP_VERSION = '2026-12-15.2';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -1867,7 +1867,7 @@ function editProduct(p, items, after) {
   p = p || { name: '', price: 0, vat_type: 'zero_rated', active: true, product_items: [] };
   const name = h('input', { value: p.name }), price = h('input', { type: 'number', min: 0, step: '0.01', value: p.price });
   const vat = h('select', {}, h('option', { value: 'zero_rated', selected: p.vat_type === 'zero_rated' }, 'Zero rated'), h('option', { value: 'vat_inclusive', selected: p.vat_type === 'vat_inclusive' }, 'VAT inclusive'));
-  const sageCode = h('input', { value: p.accounting_ref || '', placeholder: 'the item code in Sage' });
+  const sageCode = h('input', { value: p.accounting_ref || '', placeholder: 'empty: made in Sage with the next DF code' });
   const active = h('input', { type: 'checkbox', checked: p.active });
   const rows = h('div', { style: 'display:grid;gap:6px' });
   const addRow = (itemId, qty) => {
@@ -1894,7 +1894,18 @@ function editProduct(p, items, after) {
       : await q(sb.from('products').insert({ ...row, branch_id: state.branchId }).select('id').single());
     await q(sb.from('product_items').delete().eq('product_id', saved.id));
     if (make.length) await q(sb.from('product_items').insert(make.map((m) => ({ ...m, product_id: saved.id, branch_id: state.branchId }))));
-    toast('Saved'); await after();
+    // No Sage code: make it in Sage now (linked if Sage already has an item with this name, else the next DF code), so a new
+    // product never holds up invoicing. Sending its first invoice to Sage does the same if this could not be done here.
+    if (!row.accounting_ref && row.active && isAdmin()) {
+      toast('Saved · making it in Sage…');
+      try {
+        const d = await traysSage('create', { what: 'items', ids: [saved.id] });
+        const m = (d.results || [])[0];
+        if (m && (m.action === 'created' || m.action === 'linked')) toast(`Saved · ${m.action === 'created' ? 'made in Sage as' : 'linked to Sage item'} ${m.code}`);
+        else toast(`Saved, but not in Sage yet: ${m ? m.error : d.left ? 'Sage is busy' : 'no answer'} (it is made when its first invoice is sent)`, true);
+      } catch (err) { toast(`Saved, but not in Sage yet: ${err.message || err} (it is made when its first invoice is sent)`, true); }
+    } else toast('Saved');
+    await after();
   } }]);
 }
 
@@ -2181,6 +2192,7 @@ function sendToSage(rows, again, after) {
         tb.append(h('tr', {}, h('td', {}, label(r)), h('td', {}, invPeriod(r)),
           h('td', {}, x.number ? [h('b', {}, `Quote ${x.number}`), ` · ${money(x.total)} · ${x.deliveries} deliver${x.deliveries === 1 ? 'y' : 'ies'}`, x.earlier ? ` (the rest after ${x.earlier})` : '',
             x.customerCreated ? h('span', { class: 'badge' }, 'new Sage customer') : null,
+            x.itemsMade ? h('span', { class: 'badge' }, `${x.itemsMade} new Sage item${x.itemsMade === 1 ? '' : 's'}`) : null,
             x.check ? h('div', { class: 'warntext small' }, x.check) : null]
             : x.skipped ? h('span', { class: 'muted' }, `not sent again: ${x.skipped}`) : h('span', { class: 'warntext' }, x.error))));
       }
@@ -2191,6 +2203,69 @@ function sendToSage(rows, again, after) {
     }
     status.replaceChildren(h('b', {}, `${made} quote${made === 1 ? '' : 's'} made in ${'Sage'}`), skipped ? ` · ${skipped} already there` : '',
       failed ? h('span', { class: 'warntext' }, ` · ${failed} not sent (see why below)`) : '', stop && queue.length ? ` · stopped, ${queue.length} not sent` : '');
+  })();
+}
+
+// Setup: products / clients not linked to Sage yet - linked to the one with the same name in Sage, else created there
+// (products: next free DF code, Sage's default accounts; active ones only). A dry run shows it all before anything is written.
+function sageCreate(what, after) {
+  const noun = what === 'items' ? ['product', 'products'] : ['client', 'clients'];
+  const body = h('div', {}, loading('Asking Sage what is already there…'));
+  let go = false;
+  const dlg = dialog(what === 'items' ? 'Products → Sage items' : 'Clients → Sage customers', body, [{ label: 'Close' }]);
+  dlg.classList.add('wide');
+  dlg.addEventListener('close', () => { go = false; after(); });
+  const row = (x) => h('tr', {}, h('td', {}, x.name), what === 'items' ? h('td', {}, x.vat || '') : null,
+    h('td', {}, x.action === 'problem' ? h('span', { class: 'warntext' }, x.error)
+      : x.action === 'link' ? `link to ${what === 'items' ? x.code : 'the Sage customer with this name'}`
+        : x.action === 'create' ? (what === 'items' ? h('span', {}, 'create as ', h('b', {}, x.code)) : 'create in Sage')
+          : x.action === 'linked' ? h('span', {}, '✓ linked ', what === 'items' ? x.code : '') : h('span', {}, h('b', {}, '✓ created'), what === 'items' ? ' ' + x.code : '')));
+  const table = (rows) => h('div', { class: 'tablewrap', style: 'max-height:50vh;overflow:auto;margin-top:8px' },
+    h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, noun[0][0].toUpperCase() + noun[0].slice(1)), what === 'items' ? h('th', {}, 'VAT') : null, h('th', {}, 'In Sage'))), h('tbody', {}, rows)));
+  (async () => {
+    let d;
+    try { d = await traysSage('create', { what, dry: true }); }
+    catch (err) { body.replaceChildren(h('div', { class: 'warntext' }, err.message || String(err))); return; }
+    const by = (a) => d.results.filter((x) => x.action === a);
+    const link = by('link'), make = by('create'), bad = by('problem');
+    if (!d.results.length) { body.replaceChildren(h('p', {}, `Every active ${noun[0]} is already linked to Sage.`)); return; }
+    const goBtn = h('button', { class: 'primary', disabled: !link.length && !make.length }, `Link ${link.length} and create ${make.length} in Sage`);
+    const status = h('div', { class: 'muted' });
+    body.replaceChildren(
+      h('p', {}, `${d.results.length} active ${d.results.length === 1 ? noun[0] : noun[1]} not linked to ${d.company || 'Sage'} yet: `,
+        h('b', {}, `${link.length} already in Sage with the same name`), ' (only linked), ', h('b', {}, `${make.length} to create`),
+        what === 'items' ? ' (next free DF code, the product\'s price and VAT, Sage\'s default accounts)' : ' (name, e-mail, phone, VAT number, address)',
+        bad.length ? h('span', { class: 'warntext' }, ` · ${bad.length} need a look first (left alone)`) : '', '.'),
+      h('div', { class: 'btns' }, goBtn, status), table(d.results.map(row)));
+    goBtn.addEventListener('click', async () => {
+      goBtn.disabled = true; go = true;
+      const tb = h('tbody'), recent = [], seen = new Set();
+      let made = 0, linked = 0, problems = 0;
+      body.replaceChildren(status, h('div', { class: 'tablewrap', style: 'max-height:50vh;overflow:auto;margin-top:8px' },
+        h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, noun[0][0].toUpperCase() + noun[0].slice(1)), what === 'items' ? h('th', {}, 'VAT') : null, h('th', {}, 'In Sage'))), tb)));
+      for (let round = 0; go && round < 100; round++) {
+        const used = recent.filter(([t]) => Date.now() - t < 60000).reduce((s, [, n]) => s + n, 0);
+        if (used > 40) {
+          const wait = 60000 - (Date.now() - recent.find(([t]) => Date.now() - t < 60000)[0]);
+          for (let s = Math.ceil(wait / 1000); s > 0 && go; s--) { status.textContent = `Waiting ${s} s for Sage (it allows about 100 calls a minute)… ${made + linked} done`; await new Promise((ok) => setTimeout(ok, 1000)); }
+          continue;
+        }
+        status.replaceChildren(loading(`Working… ${made} created, ${linked} linked so far`));
+        let r;
+        try { r = await traysSage('create', { what }); }
+        catch (err) { status.replaceChildren(h('span', { class: 'warntext' }, err.message || String(err))); return; }
+        recent.push([Date.now(), r.calls || 0]);
+        for (const x of r.results) {
+          if (x.action === 'created') { made++; tb.append(row(x)); } else if (x.action === 'linked') { linked++; tb.append(row(x)); }
+          else if (!seen.has(x.id)) { seen.add(x.id); problems++; tb.append(row(x)); }
+        }
+        if (r.stopped) { status.replaceChildren(h('span', { class: 'warntext' }, r.stopped)); return; }
+        if (!r.left) break;
+      }
+      status.replaceChildren(h('b', {}, `${made} created in Sage, ${linked} linked`), problems ? h('span', { class: 'warntext' }, ` · ${problems} left alone (see why below)`) : '',
+        go ? '' : ' · stopped');
+      go = false;
+    });
   })();
 }
 
@@ -2242,8 +2317,11 @@ async function sageSetup(after) {
       const suggest = [...inputs.values()].filter((x) => !x.inp.value.trim() && byDesc.get(x.p.name.trim().toLowerCase()));
       const prodMsg = h('span', { class: 'muted small' });
       const missing = [...inputs.values()].filter((x) => !x.inp.value.trim()).length;
+      const missingActive = live.filter((p) => p.active && !(p.accounting_ref || '').trim()).length;
       parts.push(h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, `Products → Sage items (${live.length - missing} of ${live.length} have a code)`), list,
+        h('div', { class: 'small muted' }, 'A product without a code is made in Sage when it is saved (admins), or at the latest when its first invoice is sent: linked to the Sage item with the same name, else the next DF code.'),
         h('div', { class: 'btns' },
+          missingActive ? h('button', { class: 'primary', onclick: () => { dlg.close(); sageCreate('items', after); } }, `Create the ${missingActive} missing in Sage…`) : null,
           suggest.length ? h('button', { onclick: (e) => { for (const x of suggest) { x.inp.value = byDesc.get(x.p.name.trim().toLowerCase()).code; x.st.replaceChildren(stateOf(x.p, x.inp.value)); } e.target.disabled = true; } },
             `Fill in ${suggest.length} with the same name in Sage`) : null,
           h('button', { class: 'primary', onclick: async (e) => {
@@ -2273,7 +2351,8 @@ async function sageSetup(after) {
               try { for (const a of match) { const c = custByName.get(a.sage_name.trim().toLowerCase()); await q(sb.from('accounts').update({ accounting_ref: c.id, sage_customer_name: c.name }).eq('id', a.account_id)); }
                 custMsg.textContent = `${match.length} linked.`; } catch (err) { fail(err); custMsg.textContent = ''; e.target.disabled = false; }
             } }, 'Link them'), ' ', custMsg) : null,
-          h('li', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showList('Created in Sage with their first quote', create); } }, `${create.length} not in Sage yet`), ': created there with their first quote'),
+          h('li', {}, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showList('Not in Sage yet', create); } }, `${create.length} not in Sage yet`), ': created there with their first quote, or now: ',
+            create.length ? h('button', { class: 'primary', onclick: () => { dlg.close(); sageCreate('customers', after); } }, `Create the ${create.length} in Sage…`) : null),
           gone.length ? h('li', { class: 'warntext' }, h('a', { href: '#', onclick: (e) => { e.preventDefault(); showList('Linked to a customer no longer in Sage', gone); } }, `${gone.length} linked to a customer that is no longer in Sage`)) : null)));
     }
     body.replaceChildren(...parts);
