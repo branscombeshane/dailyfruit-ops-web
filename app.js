@@ -3,7 +3,28 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-16.2';
+const APP_VERSION = '2026-12-16.3';   // also in version.json: bump BOTH on every release
+
+// "A new version — Reload" (Shane, 16 Dec 2026: updates did not show; browsers keep app.js for ~10 minutes and an open tab keeps
+// its copy). version.json is checked when the tab comes back into view and every 5 minutes; Reload fetches the files fresh first.
+async function checkVersion() {
+  try {
+    const r = await fetch('version.json?t=' + Date.now(), { cache: 'no-store' });
+    const v = String((await r.json()).version || '');
+    if (!v || v === APP_VERSION || document.getElementById('newver')) return;
+    const bar = h('div', { id: 'newver', class: 'noprint', style: 'position:fixed;top:0;left:0;right:0;z-index:60;background:#1f6f43;color:#fff;padding:8px 14px;display:flex;gap:12px;align-items:center;justify-content:center;flex-wrap:wrap' },
+      'A new version of the app is available.',
+      h('button', { onclick: async (e) => {
+        e.target.disabled = true; e.target.textContent = 'Loading…';
+        await Promise.all(['index.html', 'app.js', 'schools.js', 'config.js'].map((f) => fetch(f, { cache: 'reload' }).catch(() => null)));
+        location.reload();
+      } }, 'Reload'));
+    document.body.append(bar);
+  } catch { /* offline: try again later */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
+setInterval(checkVersion, 5 * 60 * 1000);
+setTimeout(checkVersion, 3000);
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
