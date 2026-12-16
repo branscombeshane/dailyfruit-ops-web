@@ -10,7 +10,7 @@ const SCH_DAYS = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'S
 const DEPT_NAME = 'GAUTENG DEPARTMENT OF EDUCATION';
 const DEPT_ADDRESS = '111 COMMISSIONER STREET, JOHANNESBURG';
 
-function canSchools() { return !!(state.me && state.me.active && (state.me.is_admin || state.me.schools)); }
+function canSchools() { return !!(state.me && state.me.active && state.me.is_admin); }   // full Schools = owners (admins) only (Shane, 16 Dec 2026)
 // Print only (the admin team): driver schedules and PODs of weeks Shane has released (prices confirmed, quotes in Sage).
 function canSchoolsPrint() { return canSchools() || !!(state.me && state.me.active && state.me.schools_print); }
 // replaceChildren() would print a null / false as text: drop them.

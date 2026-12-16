@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-16.13';   // also in version.json: bump BOTH on every release
+const APP_VERSION = '2026-12-16.14';   // also in version.json: bump BOTH on every release
 
 // "A new version — Reload" (Shane, 16 Dec 2026: updates did not show; browsers keep app.js for ~10 minutes and an open tab keeps
 // its copy). version.json is checked when the tab comes back into view and every 5 minutes; Reload fetches the files fresh first.
@@ -37,7 +37,7 @@ const LINK_TYPE = new URLSearchParams(location.hash.replace(/^#/, '')).get('type
 const WEEKDAYS = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [7, 'Sun']];
 const FREQ_LABEL = { once: 'Once off', weekly: 'Weekly', fortnightly: 'Fortnightly' };
 const TABS = [
-  ['home', 'Dashboard'], ['customers', 'Customers & Ordering'], ['stock', 'Stock schedule'], ['products', 'Products'],
+  ['home', 'Dashboard', 'admin'], ['customers', 'Customers & Ordering'], ['stock', 'Stock schedule'], ['products', 'Products'],
   ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['invoicing', 'Invoicing'], ['holidays', 'Public holidays'], ['schools', 'Schools', 'schools'], ['staff', 'Users', 'admin'],
 ];
 
@@ -87,6 +87,9 @@ const daysLabel = (arr) => (arr || []).map((d) => WEEKDAYS[d - 1][1]).join(', ')
 function debounce(fn, ms) { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; }
 function isAdmin() { return !!(state.me && state.me.is_admin); }
 // Someone who only has Schools (e.g. the admin team printing the drivers' schedules): no branches, not an admin.
+// Tabs this person may open (Shane, 16 Dec 2026: the Dashboard is for owners = admins only).
+function tabAllowed(t) { return onlySchools() ? t[0] === 'schools' : !t[2] || (t[2] === 'schools' ? canSchoolsPrint() : isAdmin()); }
+function firstTab() { return (TABS.find(tabAllowed) || TABS[1])[0]; }
 function onlySchools() { return !isAdmin() && !(state.branches || []).length && canSchoolsPrint(); }
 
 function dialog(title, body, actions) {
@@ -193,7 +196,7 @@ async function start() {
     state.branches = await q(sb.from('branches').select('id,code,name').order('id'));
     const saved = Number(localStorage.getItem('dfo.branch'));
     state.branchId = (state.branches.find((b) => b.id === saved) || state.branches[0] || {}).id;
-    state.tab = onlySchools() ? 'schools' : 'home';   // the dashboard is the landing page (Schools-only users: Schools)
+    state.tab = firstTab();   // admins land on the Dashboard; everyone else on their first tab (Schools-only users: Schools)
     renderShell();
   } catch (err) { fail(err); showLogin('Could not load your access: ' + (err.message || err)); }
 }
@@ -203,7 +206,7 @@ function renderShell() {
     ? h('select', { onchange: (e) => { state.branchId = Number(e.target.value); localStorage.setItem('dfo.branch', state.branchId); renderTab(); } },
       state.branches.map((b) => h('option', { value: b.id, selected: b.id === state.branchId }, b.name)))
     : h('span', {}, (state.branches[0] || {}).name || '');
-  const nav = h('nav', {}, TABS.filter((t) => (onlySchools() ? t[0] === 'schools' : !t[2] || (t[2] === 'schools' ? canSchoolsPrint() : isAdmin()))).map(([key, label]) =>
+  const nav = h('nav', {}, TABS.filter(tabAllowed).map(([key, label]) =>
     h('button', { class: state.tab === key ? 'active' : '', 'data-tab': key, onclick: () => {
 goTab(key); } }, label)));
   const main = h('main', { id: 'main' });
@@ -236,6 +239,8 @@ function openDay(iso, vehicleKey) { state.date = iso; state.schedMode = 'day'; s
 function renderTab() {
   const main = document.getElementById('main');
   if (!main) return;
+  const tabRow = TABS.find((t) => t[0] === state.tab);   // a link to a tab this person may not open (e.g. the Dashboard) lands on their first tab
+  if (tabRow && !tabAllowed(tabRow)) { state.tab = firstTab(); document.querySelectorAll('nav button').forEach((b) => b.classList.toggle('active', b.dataset.tab === state.tab)); }
   const view = { home: viewHome, schedule: viewSchedule, orders: viewCustomers, customers: viewCustomers, products: viewProducts,
     vehicles: viewVehicles, holidays: viewHolidays, invoicing: viewInvoicing, staff: viewStaff, stock: viewStock, schools: viewSchools }[state.tab] || viewHome;
   // Refreshing the tab that is already on screen (after a save, another day/week, ...): keep the page as it is until the new
@@ -3096,19 +3101,21 @@ async function viewInvoicing(main) {
 // ------------------------------------------------------------------------------------------------
 async function viewStaff(main) {
   const rows = await q(sb.rpc('staff_directory'));
-  const schLevel = new Map((await q(sb.from('staff').select('user_id,schools,schools_print'))).map((x) => [x.user_id, x.schools ? 'full' : x.schools_print ? 'print' : 'none']));
+  const schLevel = new Map((await q(sb.from('staff').select('user_id,schools,schools_print'))).map((x) => [x.user_id, x.schools || x.schools_print ? 'print' : 'none']));
+  // Full Schools (prices, quotes, setup) is for owners = admins only (Shane, 16 Dec 2026); anyone else at most prints the drivers window.
+  const SCH_LEVELS = [['none', 'No access'], ['print', 'Print the drivers window: driver schedules and PODs (no prices; a week once it is released)']];
   const branchName = (id) => (state.branches.find((b) => b.id === id) || {}).code || id;
   const edit = (r) => {
     const name = h('input', { value: r.full_name || '' }), admin = h('input', { type: 'checkbox', checked: r.is_admin });
     const active = h('input', { type: 'checkbox', checked: r.full_name ? r.active : true });
     const curLevel = schLevel.get(r.user_id) || 'none';
-    const schools = h('select', {}, [['none', 'No access'], ['print', 'Print only: driver schedules and PODs (no prices; a week once it is released)'], ['full', 'Full: prices, quotes, setup']]
+    const schools = h('select', {}, SCH_LEVELS
       .map(([v, l]) => h('option', { value: v, selected: v === curLevel }, l)));
     const boxes = state.branches.map((b) => h('input', { type: 'checkbox', value: b.id, checked: (r.branch_ids || []).includes(b.id) }));
     dialog(r.email, h('div', { style: 'display:grid;gap:10px' }, field('Name', name),
       h('div', { class: 'field' }, 'Branches', h('div', { class: 'days' }, boxes.map((c, i) => h('label', {}, c, state.branches[i].name)))),
-      h('label', { class: 'muted' }, admin, ' admin (can manage users and delete records)'), h('label', { class: 'muted' }, active, ' active (can sign in to the app)'),
-      field('Schools (the feeding scheme section; admins always have full access)', schools),
+      h('label', { class: 'muted' }, admin, ' admin = owner (Dashboard, full Schools, Sage setup, can manage users and delete records)'), h('label', { class: 'muted' }, active, ' active (can sign in to the app)'),
+      field('Schools (admins always have full access; everyone else at most prints the drivers window)', schools),
       h('div', { class: 'small muted' }, 'Print-only users who have no branches see only the Schools tab.')),
     [{ label: 'Cancel' }, { label: 'Save', class: 'primary', run: async () => {
       if (!name.value.trim()) throw new Error('Name is required');
@@ -3137,13 +3144,13 @@ async function viewStaff(main) {
   };
   const add = () => {
     const email = h('input', { type: 'email', autocomplete: 'off' }), name = h('input', {}), admin = h('input', { type: 'checkbox' });
-    const schools = h('select', {}, [['none', 'No access'], ['print', 'Print only: driver schedules and PODs (no prices; a week once it is released)'], ['full', 'Full: prices, quotes, setup']]
+    const schools = h('select', {}, SCH_LEVELS
       .map(([v, l]) => h('option', { value: v }, l)));
     const boxes = state.branches.map((b) => h('input', { type: 'checkbox', value: b.id }));
     dialog('Add a user', h('div', { style: 'display:grid;gap:10px' }, field('E-mail (their login)', email), field('Name', name),
       h('div', { class: 'field' }, 'Branches', h('div', { class: 'days' }, boxes.map((c, i) => h('label', {}, c, state.branches[i].name)))),
-      h('label', { class: 'muted' }, admin, ' admin (can manage users and delete records)'),
-      field('Schools (the feeding scheme section; admins always have full access)', schools),
+      h('label', { class: 'muted' }, admin, ' admin = owner (Dashboard, full Schools, Sage setup, can manage users and delete records)'),
+      field('Schools (admins always have full access; everyone else at most prints the drivers window)', schools),
       h('div', { class: 'small muted' }, 'For the admin team who print the drivers\' schedules and PODs: no branches, Schools "Print only". They see only the Schools tab, and a week only once you have confirmed the prices and sent the quotes to Sage.'),
       h('div', { class: 'small muted' }, 'They get an e-mail with a link to choose their password.')),
     [{ label: 'Cancel' }, { label: 'Add and send the link', class: 'primary', run: async () => {
@@ -3161,7 +3168,7 @@ async function viewStaff(main) {
     h('p', { class: 'note' }, 'Click a user to change their access. Someone who has never signed in can be sent a new link from their row.'),
     h('div', { class: 'panel' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Name'), h('th', {}, 'E-mail'), h('th', {}, 'Branches'), h('th', {}, 'Last signed in'))),
       h('tbody', {}, rows.map((r) => h('tr', { class: 'click', onclick: () => edit(r) },
-        h('td', {}, r.full_name || h('i', { class: 'muted' }, 'no access yet'), r.is_admin ? h('span', { class: 'badge green' }, 'admin') : null, !r.is_admin && schLevel.get(r.user_id) === 'full' ? h('span', { class: 'badge' }, 'schools') : null, !r.is_admin && schLevel.get(r.user_id) === 'print' ? h('span', { class: 'badge' }, 'schools: print') : null, r.full_name && !r.active ? h('span', { class: 'badge' }, 'inactive') : null),
+        h('td', {}, r.full_name || h('i', { class: 'muted' }, 'no access yet'), r.is_admin ? h('span', { class: 'badge green' }, 'admin') : null, !r.is_admin && schLevel.get(r.user_id) === 'print' ? h('span', { class: 'badge' }, 'schools: print') : null, r.full_name && !r.active ? h('span', { class: 'badge' }, 'inactive') : null),
         h('td', {}, r.email), h('td', {}, (r.branch_ids || []).map(branchName).join(', ')),
         h('td', { class: 'muted' }, r.last_sign_in_at ? new Date(r.last_sign_in_at).toLocaleString('en-ZA')
           : h('span', {}, 'never ', h('button', { class: 'link', onclick: (e) => { e.stopPropagation(); resend(r); } }, 'Send a new link')))))))));
