@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-16.1';
+const APP_VERSION = '2026-12-16.2';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -2505,6 +2505,25 @@ async function sageSetup(after) {
           try { await q(sb.from('sage_settings').update({ bank_details: v || null }).eq('branch_id', state.branchId)); bank.value = v; bankMsg.textContent = v ? 'Saved: the next quote carries them.' : 'Saved (no bank details).'; }
           catch (err) { fail(err); bankMsg.textContent = ''; } finally { e.target.disabled = false; }
         } }, 'Save bank details'), bankMsg)));
+      // E-mailing quotes / invoices: sender + the switch for customers (Shane: tests only until he switches it on).
+      const es = await q(sb.from('sage_settings').select('email_from,email_from_name,email_live').eq('branch_id', state.branchId).maybeSingle());
+      const fromName = h('input', { value: (es && es.email_from_name) || 'Accounts - Daily Fruit', maxlength: 80 });
+      const fromAddr = h('input', { type: 'email', value: (es && es.email_from) || 'accounts@dailyfruit.co.za' });
+      const liveBox = h('input', { type: 'checkbox', checked: !!(es && es.email_live) });
+      const mailMsg = h('span', { class: 'muted small' });
+      parts.push(h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'E-mailing quotes and invoices'),
+        h('div', { class: 'small muted' }, 'Each Sage document in Invoicing has "✉ E-mail…": Sage\'s own PDF goes out from this sender (an address @dailyfruit.co.za); replies come back to it.'),
+        h('div', { class: 'grid2' }, field('Sender name', fromName), field('Sender address', fromAddr)),
+        h('label', { class: 'small' }, liveBox, ' Send to customers (off: tests only)'),
+        h('div', { class: 'btns' }, h('button', { class: 'primary', onclick: async (e) => {
+          const addr = fromAddr.value.trim().toLowerCase();
+          if (!/^[^@\s<>]+@dailyfruit\.co\.za$/.test(addr)) { mailMsg.textContent = 'The sender must be an address @dailyfruit.co.za.'; return; }
+          if (liveBox.checked && !(es && es.email_live) && !confirm('Switch on e-mailing to customers? From now on "Send to the client" e-mails the real customer.')) return;
+          e.target.disabled = true; mailMsg.textContent = 'Saving…';
+          try { await q(sb.from('sage_settings').update({ email_from_name: fromName.value.trim() || 'Accounts - Daily Fruit', email_from: addr, email_live: liveBox.checked }).eq('branch_id', state.branchId));
+            if (es) es.email_live = liveBox.checked; mailMsg.textContent = liveBox.checked ? 'Saved: customers can be e-mailed.' : 'Saved: tests only.'; }
+          catch (err) { fail(err); mailMsg.textContent = ''; } finally { e.target.disabled = false; }
+        } }, 'Save e-mail settings'), mailMsg)));
       // Products -> Sage items.
       const items = new Map(d.items.map((i) => [i.code.trim().toLowerCase(), i]));
       const byDesc = new Map(d.items.map((i) => [i.description.trim().toLowerCase(), i]));
@@ -2600,6 +2619,7 @@ async function invoicePreview(r, after) {
     const st = invState(r, today);
     const docLine = (d) => h('div', {}, d.status === 'made' ? h('b', {}, `${docName(d.kind)} ${d.number}`) : h('span', { class: 'warntext' }, 'No clear answer from Sage (check Sage)'),
       ` · ${money(d.total)}`, d.made_by ? ` · ${d.made_by}, ${fmtStamp(d.made_at)}` : '',
+      isAdmin() && d.status === 'made' ? h('button', { class: 'link', style: 'margin-left:10px', onclick: () => emailDoc(d, r) }, '✉ E-mail…') : null,
       isAdmin() ? h('button', { class: 'link', style: 'margin-left:10px', onclick: () => { dlg.close(); voidDoc(d, after); } }, 'Void…') : null);
     const lineState = (l) => l.doc_id ? (l.doc_status === 'made' ? h('span', { class: 'badge green' }, l.doc_number) : h('span', { class: 'badge warn' }, 'check Sage'))
       : h('span', { class: 'badge' + (st === 'overdue' ? ' warn' : '') }, 'not yet');
@@ -2651,6 +2671,42 @@ function sendPicked(rows, after) {
 
 // Void a Sage document in the app (admins): it was deleted in Sage, or never made. The log keeps it; its deliveries are
 // "still to send" again.
+// E-mail one Sage document (Shane, 16 Dec 2026): Sage's own PDF, unchanged, from the branch's sender (Accounts - Daily Fruit
+// <accounts@dailyfruit.co.za>). Tests go to any address; the client only once "Send to customers" is on in Sage setup.
+async function emailDoc(d, r) {
+  const body = h('div', {}, loading('Loading…'));
+  const dlg = dialog(`E-mail ${docName(d.kind)} ${d.number}`, body, [{ label: 'Close' }]);
+  try {
+    const [set, acc, sent] = await Promise.all([
+      q(sb.from('sage_settings').select('email_from,email_from_name,email_live').eq('branch_id', state.branchId).maybeSingle()),
+      r.account_id ? q(sb.from('accounts').select('name,invoice_email').eq('id', r.account_id).maybeSingle()) : null,
+      q(sb.from('sage_doc_emails').select('*').eq('sage_doc_id', d.id).order('asked_at', { ascending: false }))]);
+    const from = set ? `${set.email_from_name} <${set.email_from}>` : '';
+    const msg = h('div', { class: 'muted small' });
+    const go = async (btn, payload, what) => {
+      btn.disabled = true; msg.textContent = 'Getting the PDF from Sage and sending…'; msg.className = 'muted small';
+      try { const x = await traysSage('email', { doc_id: d.id, ...payload }); toast(`${docName(d.kind)} ${d.number} e-mailed to ${x.to.join(', ')}${x.test ? ' (test)' : ''}`); dlg.close(); }
+      catch (err) { msg.textContent = err.message || String(err); msg.className = 'warntext small'; btn.disabled = false; }
+    };
+    const testTo = h('input', { type: 'email', value: (state.session && state.session.user && state.session.user.email) || '', style: 'min-width:260px' });
+    const testBtn = h('button', { class: set && set.email_live ? '' : 'primary', onclick: (e) => go(e.target, { test_to: testTo.value.trim() }, 'test') }, 'Send a test');
+    const clientTo = acc && acc.invoice_email ? acc.invoice_email : '';
+    const live = set && set.email_live
+      ? h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'To the client'),
+        clientTo ? h('div', {}, clientTo) : h('div', { class: 'warntext' }, `${(acc && acc.name) || 'The client'} has no invoice e-mail address (Customers → the client).`),
+        clientTo ? h('div', { class: 'btns' }, h('button', { class: 'primary', onclick: (e) => { if (confirm(`E-mail ${docName(d.kind)} ${d.number} to ${clientTo}?`)) go(e.target, {}, 'client'); } }, 'Send to the client')) : null)
+      : h('div', { class: 'small muted' }, 'Sending to customers is switched off (Invoicing → ⚙ Sage setup → E-mailing), so only tests go out.');
+    body.replaceChildren(
+      h('div', { class: 'small muted' }, `From ${from}, replies to ${set ? set.email_from : ''}. Attached: Sage's own PDF of ${d.number}, exactly as Sage makes it.`),
+      live,
+      h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Test'), h('div', { class: 'btns' }, testTo, testBtn)),
+      msg,
+      sent.length ? h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Sent before'), h('table', {}, h('tbody', {}, sent.map((x) => h('tr', {},
+        h('td', {}, fmtStamp(x.asked_at)), h('td', {}, x.to_list), h('td', {}, x.test ? 'test' : 'client'), h('td', {}, x.sent_by || ''),
+        h('td', { class: x.error ? 'warntext' : '' }, x.error ? 'not sent: ' + x.error : x.sent_at ? 'sent' : 'no answer')))))) : null);
+  } catch (err) { body.replaceChildren(h('div', { class: 'warntext' }, err.message || String(err))); }
+}
+
 async function voidDoc(d, after) {
   const what = d.status === 'made' ? `${docName(d.kind)} ${d.number}` : 'this send (no clear answer from Sage)';
   const note = prompt(`Void ${what}? Only when it was deleted in Sage or never made there: its deliveries become "still to send" again. The log keeps it.\n\nWhy (optional):`, '');
