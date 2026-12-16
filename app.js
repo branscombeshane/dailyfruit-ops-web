@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-16.8';   // also in version.json: bump BOTH on every release
+const APP_VERSION = '2026-12-16.9';   // also in version.json: bump BOTH on every release
 
 // "A new version — Reload" (Shane, 16 Dec 2026: updates did not show; browsers keep app.js for ~10 minutes and an open tab keeps
 // its copy). version.json is checked when the tab comes back into view and every 5 minutes; Reload fetches the files fresh first.
@@ -2336,7 +2336,7 @@ async function sageFollow(what, saidOk) {
     const d = await traysSage('create', { what: 'sync', ...(what.items ? { items: what.items } : { company: what.company }) });
     const res = d.results || [];
     const bad = res.filter((x) => x.action === 'problem');
-    if (bad.length) { say(`${saidOk || 'Saved'}, but Sage refused: ${bad[0].name ? bad[0].name + ': ' : ''}${bad[0].error} (Invoicing → Sage sync)`, true); return; }
+    if (bad.length) { say(`${saidOk || 'Saved'}, but Sage refused: ${bad[0].name ? bad[0].name + ': ' : ''}${bad[0].error} (the red bar on Invoicing shows it)`, true); return; }
     const err = res.find((x) => x.action === 'error');
     if (err || d.stopped) { say(`${saidOk || 'Saved'} · Sage did not answer now; it is tried again by itself (${err ? err.error : d.stopped})`); return; }
     const done = res.filter((x) => x.action !== 'same');
@@ -2590,7 +2590,7 @@ async function sageSetup(after) {
       const missing = [...inputs.values()].filter((x) => !x.inp.value.trim()).length;
       const missingActive = live.filter((p) => p.active && !(p.accounting_ref || '').trim()).length;
       parts.push(h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, `Products → Sage items (${live.length - missing} of ${live.length} have a code)`), list,
-        h('div', { class: 'small muted' }, 'The app is the master: a new product is made in Sage by itself (linked to the Sage item with the same name, else the next DF code), and a change to a product\'s name, price, VAT or on/off goes to Sage within 5 minutes (Invoicing → Sage sync).'),
+        h('div', { class: 'small muted' }, 'The app is the master: a new product is made in Sage by itself (linked to the Sage item with the same name, else the next DF code), and a change to a product\'s name, price, VAT or on/off goes to Sage by itself within 5 minutes. Should Sage refuse one, a red bar shows on the Dashboard and Invoicing.'),
         h('div', { class: 'btns' },
           missingActive ? h('button', { class: 'primary', onclick: () => { dlg.close(); sageCreate('items', after); } }, `Create the ${missingActive} missing in Sage…`) : null,
           suggest.length ? h('button', { onclick: (e) => { for (const x of suggest) { x.inp.value = byDesc.get(x.p.name.trim().toLowerCase()).code; x.st.replaceChildren(stateOf(x.p, x.inp.value)); } e.target.disabled = true; } },
@@ -2859,7 +2859,8 @@ async function viewInvoicing(main) {
       mode !== 'overdue' && mode !== 'sync' ? [h('button', { onclick: () => goMonth(-1) }, '‹'), h('b', { class: 'monthname' }, invMonth(mStart)), h('button', { onclick: () => goMonth(1) }, '›'),
         mStart !== today.slice(0, 8) + '01' ? h('button', { onclick: () => { state.invMonth = null; renderTab(); } }, 'This month') : null] : null,
       h('span', { class: 'seg' }, modeBtn('month', 'Invoices'), modeBtn('overdue', `Overdue${overdue && overdue.length ? ' (' + overdue.length + ')' : ''}`), modeBtn('log', 'Sage log'),
-        modeBtn('sync', `Sage sync${stuck.length ? ' (' + stuck.length + ')' : ''}`)),
+        // Sage sync runs by itself: its page only shows while something needs a person (Shane, 16 Dec 2026: keep it simple).
+        stuck.length || mode === 'sync' ? modeBtn('sync', `Sage problems${stuck.length ? ' (' + stuck.length + ')' : ''}`) : null),
       h('span', { class: 'spacer' }), isAdmin() ? h('button', { onclick: () => sageSetup(reload) }, '⚙ Sage setup') : null)];
   const stuck = await sageSyncStuck(b);
   if (mode === 'log') return sageLog(main, mStart, mEnd, [...head(await qAll(overdueQ)), sageSyncBar(stuck, () => { state.invMode = 'sync'; renderTab(); })]);
