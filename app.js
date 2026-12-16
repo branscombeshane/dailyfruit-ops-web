@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-16.12';   // also in version.json: bump BOTH on every release
+const APP_VERSION = '2026-12-16.13';   // also in version.json: bump BOTH on every release
 
 // "A new version — Reload" (Shane, 16 Dec 2026: updates did not show; browsers keep app.js for ~10 minutes and an open tab keeps
 // its copy). version.json is checked when the tab comes back into view and every 5 minutes; Reload fetches the files fresh first.
@@ -2230,9 +2230,35 @@ const invFreqSelect = (value) => h('select', {}, INV_FREQ.map(([v, l]) => h('opt
 const docName = (k) => (k === 'invoice' ? 'Invoice' : 'Quote');
 // What is in Sage for an invoice (docs = the Sage documents its deliveries are on), as badges.
 const fmtStamp = (t) => new Date(t).toLocaleString('en-ZA', { dateStyle: 'medium', timeStyle: 'short' });
+// What happened to a document's e-mail (public.sage_doc_emails.status, updated from Resend every 5 minutes).
+const MAIL_ST = {
+  sending: ['sending', '', 'Being sent'], sent: ['sent', '', 'Handed to the mail service; waiting to hear it arrived (checked every 5 minutes)'],
+  delivered: ['delivered', 'green', 'The client\'s mail server accepted it'], opened: ['opened', 'green', 'The client opened it'],
+  delayed: ['delayed', 'warn', 'The client\'s mail server is slow to accept it; the mail service keeps trying'],
+  bounced: ['bounced', 'red', 'The address does not exist or the mailbox refused it: check the client\'s invoice e-mail and send again'],
+  complained: ['marked as spam', 'red', 'The client marked it as spam'], failed: ['failed', 'red', 'Not sent: see the reason, then send again'] };
+const MAIL_BAD = new Set(['bounced', 'complained', 'failed']);
+const mailState = (m) => (m.status === 'sending' && Date.now() - new Date(m.asked_at).getTime() > 15 * 60000 ? 'failed' : m.status);
+function mailBadge(m) {
+  if (!m) return h('span', { class: 'badge', title: 'This document has not been e-mailed: open the invoice → "✉ E-mail…"' }, '✉ not e-mailed');
+  const [label, cls, help] = MAIL_ST[mailState(m)] || [m.status, '', ''];
+  return h('span', { class: 'badge' + (cls ? ' ' + cls : ''), title: [help, m.to_list, fmtStamp(m.status_at || m.asked_at), m.error || ''].filter(Boolean).join(' · ') }, `✉ ${label}`);
+}
+// The latest e-mail of each document (client sends before tests), put on the docs as d.mail.
+async function attachMail(rows) {
+  const docs = rows.flatMap((r) => (r.docs || []).filter((d) => d.status === 'made'));
+  const ids = [...new Set(docs.map((d) => d.id))];
+  const best = new Map();
+  for (let i = 0; i < ids.length; i += 200) {
+    const part = await q(sb.from('sage_doc_emails').select('sage_doc_id,status,status_at,asked_at,to_list,test,error').in('sage_doc_id', ids.slice(i, i + 200)).order('asked_at'));
+    for (const m of part) { const was = best.get(m.sage_doc_id); if (!was || !m.test || was.test) best.set(m.sage_doc_id, m); }
+  }
+  for (const d of docs) d.mail = best.get(d.id) || null;
+}
+
 function docBadges(r) {
-  const out = (r.docs || []).map((d) => d.status === 'made'
-    ? h('span', { class: 'badge green', title: [d.made_by, d.made_at ? fmtStamp(d.made_at) : ''].filter(Boolean).join(', ') }, `${docName(d.kind)} ${d.number}`)
+  const out = (r.docs || []).flatMap((d) => d.status === 'made'
+    ? [h('span', { class: 'badge green', title: [d.made_by, d.made_at ? fmtStamp(d.made_at) : ''].filter(Boolean).join(', ') }, `${docName(d.kind)} ${d.number}`), ...('mail' in d ? [mailBadge(d.mail)] : [])]
     : h('span', { class: 'badge warn', title: 'No clear answer from Sage when it was sent: look in Sage, then send it again or void it (Sage log)' }, 'check Sage'));
   if (r.open_deliveries > 0 && (r.docs || []).length) out.push(h('span', { class: 'badge warn', title: 'Deliveries added after it was sent: they go on another quote' }, `${money(r.open_incl)} still to send`));
   if (r.changed > 0) out.push(h('span', { class: 'badge warn', title: 'Quantity or price changed after it was sent: see the Sage log' }, `${r.changed} changed since sent`));
@@ -2720,7 +2746,7 @@ async function invoicePreview(r, after) {
     });
     const st = invState(r, today);
     const docLine = (d) => h('div', {}, d.status === 'made' ? h('b', {}, `${docName(d.kind)} ${d.number}`) : h('span', { class: 'warntext' }, 'No clear answer from Sage (check Sage)'),
-      ` · ${money(d.total)}`, d.made_by ? ` · ${d.made_by}, ${fmtStamp(d.made_at)}` : '',
+      ` · ${money(d.total)}`, d.made_by ? ` · ${d.made_by}, ${fmtStamp(d.made_at)}` : '', d.status === 'made' && 'mail' in d ? [' ', mailBadge(d.mail)] : null,
       isAdmin() && d.status === 'made' ? h('button', { class: 'link', style: 'margin-left:10px', onclick: () => emailDoc(d, r) }, '✉ E-mail…') : null,
       isAdmin() ? h('button', { class: 'link', style: 'margin-left:10px', onclick: () => { dlg.close(); voidDoc(d, after); } }, 'Void…') : null);
     const lineState = (l) => l.doc_id ? (l.doc_status === 'made' ? h('span', { class: 'badge green' }, l.doc_number) : h('span', { class: 'badge warn' }, 'check Sage'))
@@ -2813,7 +2839,7 @@ async function emailDoc(d, r) {
       msg,
       sent.length ? h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Sent before'), h('table', {}, h('tbody', {}, sent.map((x) => h('tr', {},
         h('td', {}, fmtStamp(x.asked_at)), h('td', {}, x.to_list), h('td', {}, x.test ? 'test' : 'client'), h('td', {}, x.sent_by || ''),
-        h('td', { class: x.error ? 'warntext' : '' }, x.error ? 'not sent: ' + x.error : x.sent_at ? 'sent' : 'no answer')))))) : null);
+        h('td', {}, mailBadge(x), x.error ? h('div', { class: 'warntext small' }, x.error) : null)))))) : null);
   } catch (err) { body.replaceChildren(h('div', { class: 'warntext' }, err.message || String(err))); }
 }
 
@@ -2938,6 +2964,7 @@ async function viewInvoicing(main) {
     qAll(() => sb.from('accounts').select('id,name,invoice_frequency,invoice_email,companies(name)').eq('branch_id', b).eq('active', true).order('name')),
     q(sb.from('sage_settings').select('company_name,doc_kind').eq('branch_id', b).maybeSingle()),
   ]);
+  await attachMail(due).catch(() => {});   // e-mail badges are extra: the list still shows if this fails
   const coName = (a) => (a.companies && a.companies.name) || '';
 
   // Clients per frequency: tap a tile to see them and change how often each is invoiced.
@@ -2974,7 +3001,9 @@ async function viewInvoicing(main) {
   // check, noclient, noemail.
   const FILTERS = {
     sent: (r) => invState(r, today) === 'sent', open: (r) => r.open_deliveries > 0, changed: (r) => r.changed > 0, check: (r) => r.checking > 0,
-    noclient: (r) => !r.account_id, noemail: (r) => r.account_id && !r.invoice_email };
+    noclient: (r) => !r.account_id, noemail: (r) => r.account_id && !r.invoice_email,
+    mailbad: (r) => (r.docs || []).some((d) => d.mail && MAIL_BAD.has(mailState(d.mail))),
+    nomail: (r) => (r.docs || []).some((d) => d.status === 'made' && 'mail' in d && !d.mail) };
   const match = (f, r) => (!f ? true : f.startsWith('f:') ? r.frequency === f.slice(2) : FILTERS[f] ? FILTERS[f](r) : true);
   const setShow = (v) => { state.invShow = state.invShow === v && v ? '' : v; draw(); };
   const tiles = h('div', { class: 'tiles' });
@@ -2985,7 +3014,7 @@ async function viewInvoicing(main) {
     tiles.replaceChildren(
       ...INV_FREQ.map(([f, l]) => t('f:' + f, l, n('f:' + f), `${count(f)} client${count(f) === 1 ? '' : 's'}`)),
       ...(mode === 'month' ? [t('sent', 'In Sage', `${n('sent')} of ${due.length}`), t('open', 'Still to send', money(sum(due.filter(FILTERS.open), 'open_incl')), `${n('open')} invoice${n('open') === 1 ? '' : 's'}`)] : []),
-      ...[['changed', 'Changed since sent'], ['check', 'Waiting on a check in Sage'], ['noclient', 'Locations without a client'], ['noemail', 'Clients with no invoice e-mail']]
+      ...[['mailbad', 'E-mails bounced / failed'], ['nomail', 'In Sage, not e-mailed'], ['changed', 'Changed since sent'], ['check', 'Waiting on a check in Sage'], ['noclient', 'Locations without a client'], ['noemail', 'Clients with no invoice e-mail']]
         .filter(([v]) => n(v) || cur === v).map(([v, l]) => t(v, l, n(v), null, 'warn')));
   };
 
