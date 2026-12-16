@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-16.9';   // also in version.json: bump BOTH on every release
+const APP_VERSION = '2026-12-16.10';   // also in version.json: bump BOTH on every release
 
 // "A new version — Reload" (Shane, 16 Dec 2026: updates did not show; browsers keep app.js for ~10 minutes and an open tab keeps
 // its copy). version.json is checked when the tab comes back into view and every 5 minutes; Reload fetches the files fresh first.
@@ -2516,6 +2516,10 @@ async function sageSetup(after) {
     });
     const parts = [h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Sage company for this branch'), field('Tray invoices go to', coSel), coMsg,
       d.company ? h('div', { class: 'small muted' }, `Making: ${d.company.docKind === 'invoice' ? 'tax invoices' : 'quotes (while this is being built; tax invoices later)'}.`) : null)];
+    // The Sage log (which delivery is on which Sage document) lives here, not in Invoicing's menu (Shane, 16 Dec 2026: keep it simple).
+    parts.push(h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Sage log'),
+      h('div', { class: 'small muted' }, 'Every quote / invoice made in Sage from the app, with the deliveries on it, and any delivery changed or deleted after it was sent.'),
+      h('div', { class: 'btns' }, h('button', { onclick: () => { state.invMode = 'log'; dlg.close(); } }, 'Open the Sage log'))));
     if (d.company) {
       // Bank details: Sage's API leaves a document's Notes box empty (Sage's own default note is not used), so the app writes them.
       const ss = await q(sb.from('sage_settings').select('bank_details').eq('branch_id', state.branchId).maybeSingle());
@@ -2858,7 +2862,7 @@ async function viewInvoicing(main) {
     h('div', { class: 'toolbar' }, h('h1', { style: 'margin:0' }, 'Invoicing'),
       mode !== 'overdue' && mode !== 'sync' ? [h('button', { onclick: () => goMonth(-1) }, '‹'), h('b', { class: 'monthname' }, invMonth(mStart)), h('button', { onclick: () => goMonth(1) }, '›'),
         mStart !== today.slice(0, 8) + '01' ? h('button', { onclick: () => { state.invMonth = null; renderTab(); } }, 'This month') : null] : null,
-      h('span', { class: 'seg' }, modeBtn('month', 'Invoices'), modeBtn('overdue', `Overdue${overdue && overdue.length ? ' (' + overdue.length + ')' : ''}`), modeBtn('log', 'Sage log'),
+      h('span', { class: 'seg' }, modeBtn('month', 'Invoices'), modeBtn('overdue', `Overdue${overdue && overdue.length ? ' (' + overdue.length + ')' : ''}`), mode === 'log' ? modeBtn('log', 'Sage log') : null,   // opened from ⚙ Sage setup (Shane, 16 Dec 2026)
         // Sage sync runs by itself: its page only shows while something needs a person (Shane, 16 Dec 2026: keep it simple).
         stuck.length || mode === 'sync' ? modeBtn('sync', `Sage problems${stuck.length ? ' (' + stuck.length + ')' : ''}`) : null),
       h('span', { class: 'spacer' }), isAdmin() ? h('button', { onclick: () => sageSetup(reload) }, '⚙ Sage setup') : null)];
