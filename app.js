@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-16.11';   // also in version.json: bump BOTH on every release
+const APP_VERSION = '2026-12-16.12';   // also in version.json: bump BOTH on every release
 
 // "A new version — Reload" (Shane, 16 Dec 2026: updates did not show; browsers keep app.js for ~10 minutes and an open tab keeps
 // its copy). version.json is checked when the tab comes back into view and every 5 minutes; Reload fetches the files fresh first.
@@ -2589,7 +2589,8 @@ async function sageSetup(after) {
       parts.push(h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Bank details on every quote and invoice'),
         h('div', { class: 'small muted' }, 'Printed in the Notes box of every document this branch sends to Sage, under the period (Sage does not add its own default note to documents the app makes).'),
         bank, h('div', { class: 'btns' }, h('button', { class: 'primary', onclick: async (e) => {
-          const v = bank.value.split(/\r?\n/).map(sageClean).filter(Boolean).join('\n');
+          // Blank lines are kept (one at most) so the Notes box can be spaced out; none at the start or end.
+          const v = bank.value.split(/\r?\n/).map((l) => sageClean(l).trim()).filter((l, i, all) => l || (i > 0 && all[i - 1] !== '')).join('\n').trim();
           e.target.disabled = true; bankMsg.textContent = 'Saving…';
           try { await q(sb.from('sage_settings').update({ bank_details: v || null }).eq('branch_id', state.branchId)); bank.value = v; bankMsg.textContent = v ? 'Saved: the next quote carries them.' : 'Saved (no bank details).'; }
           catch (err) { fail(err); bankMsg.textContent = ''; } finally { e.target.disabled = false; }
