@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-16.10';   // also in version.json: bump BOTH on every release
+const APP_VERSION = '2026-12-16.11';   // also in version.json: bump BOTH on every release
 
 // "A new version — Reload" (Shane, 16 Dec 2026: updates did not show; browsers keep app.js for ~10 minutes and an open tab keeps
 // its copy). version.json is checked when the tab comes back into view and every 5 minutes; Reload fetches the files fresh first.
@@ -1513,6 +1513,59 @@ function closeDaysDialog(scope, after, startDay) {
       draw();
     } catch (err) { list.replaceChildren(err.message); }
   }, 250);
+  // The calendar (Shane, 16 Dec 2026: "show a calendar and you select a day and edit it"): a month at a time, each day showing
+  // how many items go out, changed days in orange, public holidays marked; tap a day to edit it below.
+  let month = day.value.slice(0, 8) + '01', marks = new Map(), holis = new Map(), calFor = '';
+  const cal = h('div', { class: 'daycal' }), calHead = h('b', { class: 'monthname' }), dayTitle = h('div', { class: 'daytitle' });
+  const calDays = () => {
+    const wd = new Date(month + 'T12:00:00Z').getUTCDay() || 7, from = addDays(month, 1 - wd);
+    const mEnd = addDays(addDays(month, 32).slice(0, 8) + '01', -1), endWd = new Date(mEnd + 'T12:00:00Z').getUTCDay() || 7;
+    const out = []; for (let d = from; d <= addDays(mEnd, 7 - endWd); d = addDays(d, 1)) out.push(d);
+    return out;
+  };
+  const drawCal = () => {
+    calHead.textContent = invMonth(month);
+    const today = isoToday();
+    cal.replaceChildren(...['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((x) => h('div', { class: 'calwd' }, x)), ...calDays().map((d) => {
+      const m = marks.get(d), hol = holis.get(d);
+      const cls = ['daycell', d.slice(0, 7) !== month.slice(0, 7) ? 'other' : '', d < today ? 'past' : '', d === today ? 'today' : '', d === day.value ? 'sel' : '',
+        m && m.changed ? 'changed' : m && m.qty ? 'has' : ''].filter(Boolean).join(' ');
+      return h('button', { type: 'button', class: cls, title: [hol ? 'Public holiday: ' + hol : '', m && m.changed ? 'Changed day' : '', m && m.qty ? `${m.qty} item${m.qty === 1 ? '' : 's'}` : 'Nothing ordered'].filter(Boolean).join(' · '),
+        onclick: () => { if (d === day.value) return; day.value = d; if (d.slice(0, 7) !== month.slice(0, 7)) { month = d.slice(0, 8) + '01'; loadCal(); } else drawCal(); day.dispatchEvent(new Event('change')); } },
+        h('span', { class: 'n' }, Number(d.slice(8))), h('span', { class: 'q' }, m && m.qty ? String(m.qty) : m && m.changed ? 'none' : ''), hol ? h('span', { class: 'hol' }, '●') : null);
+    }));
+    dayTitle.textContent = day.value ? niceDate(day.value) : '';
+  };
+  const loadCal = async () => {
+    const ds = calDays(), from = ds[0], to = ds[ds.length - 1], key = scope.locIds.join(',') + from;
+    if (calFor === key) { drawCal(); return; }
+    calFor = key; marks = new Map(); drawCal();
+    try {
+      const [dels, hs] = await Promise.all([
+        qAll(() => sb.from('deliveries').select('delivery_date,location_id,quantity,status,closure_id').in('location_id', scope.locIds).gte('delivery_date', from).lte('delivery_date', to).order('id')),
+        q(sb.from('holidays').select('holiday_date,name').eq('branch_id', state.branchId).gte('holiday_date', from).lte('holiday_date', to))]);
+      if (calFor !== key) return;
+      const add = (d, qty, changed) => { const m = marks.get(d) || { qty: 0, changed: false }; m.qty += qty; m.changed = m.changed || changed; marks.set(d, m); };
+      for (const x of dels) if (scope.locIds.includes(x.location_id)) add(x.delivery_date, x.status === 'skipped' ? 0 : Number(x.quantity) || 0, !!x.closure_id);
+      // Past the delivery schedule (about two months ahead): the running order lines that deliver that weekday.
+      for (const d of ds) {
+        if (d <= horizon) continue;
+        const wd = new Date(d + 'T12:00:00Z').getUTCDay() || 7;
+        const held = (scope.closed || []).some((x) => x.from_date <= d && x.to_date >= d);
+        for (const li of scope.lines || []) {
+          if (!scope.locIds.includes(li.location_id) || li.start_date > d || (li.end_date && li.end_date < d)) continue;
+          if (li.frequency === 'once' ? li.start_date !== d : !(li.weekdays || []).includes(wd)) continue;
+          add(d, held ? 0 : Number(li.quantity) || 0, held);
+        }
+        if (held && !marks.has(d)) add(d, 0, true);
+      }
+      holis = new Map((hs || []).map((x) => [x.holiday_date, x.name]));
+      drawCal();
+    } catch (err) { cal.replaceChildren(h('div', { class: 'warntext' }, err.message || String(err))); }
+  };
+  const goCal = (n) => { month = n < 0 ? addDays(month, -1).slice(0, 8) + '01' : addDays(addDays(month, 32).slice(0, 8) + '01', 0); loadCal(); };
+  day.addEventListener('change', drawCal);
+  loadCal();
   let products = null;
   const addProduct = async () => {
     products = products || await q(sb.from('products').select('id,name,price').eq('branch_id', state.branchId).eq('active', true).order('name'));
@@ -1535,8 +1588,12 @@ function closeDaysDialog(scope, after, startDay) {
   load();
   dialog('Edit a day', h('div', { style: 'display:grid;gap:10px' },
     h('div', {}, 'Order of ', h('b', {}, scope.label)),
-    h('div', { class: 'grid2' }, field('Day', day), h('div', { style: 'align-self:end' },
-      h('button', { type: 'button', onclick: () => { rows.forEach((r) => { if (!r.locked) r.input.value = 0; }); summary(); } }, 'Nothing this day'))),
+    h('div', { class: 'toolbar', style: 'margin:0' }, h('button', { type: 'button', onclick: () => goCal(-1) }, '‹'), calHead, h('button', { type: 'button', onclick: () => goCal(1) }, '›')),
+    cal,
+    h('div', { class: 'muted small' }, 'Tap a day to change it. Number = items delivered that day · ', h('span', { class: 'calkey changed' }, 'orange'), ' = already changed · ',
+      h('span', { style: 'color:var(--bad)' }, '●'), ' public holiday.'),
+    h('div', { class: 'toolbar', style: 'margin:0' }, dayTitle, h('span', { class: 'spacer' }),
+      h('button', { type: 'button', onclick: () => { rows.forEach((r) => { if (!r.locked) r.input.value = 0; }); summary(); } }, 'Nothing this day')),
     list, addBox, total,
     field('Reason (shows on the customer)', reason),
     h('div', { class: 'muted small' }, 'Only this day changes: the order carries on as usual afterwards. Undo it any time under "Changed days ahead".')),
