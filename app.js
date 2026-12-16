@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-16.4';   // also in version.json: bump BOTH on every release
+const APP_VERSION = '2026-12-16.6';   // also in version.json: bump BOTH on every release
 
 // "A new version — Reload" (Shane, 16 Dec 2026: updates did not show; browsers keep app.js for ~10 minutes and an open tab keeps
 // its copy). version.json is checked when the tab comes back into view and every 5 minutes; Reload fetches the files fresh first.
@@ -2532,21 +2532,33 @@ async function sageSetup(after) {
           catch (err) { fail(err); bankMsg.textContent = ''; } finally { e.target.disabled = false; }
         } }, 'Save bank details'), bankMsg)));
       // E-mailing quotes / invoices: sender + the switch for customers (Shane: tests only until he switches it on).
-      const es = await q(sb.from('sage_settings').select('email_from,email_from_name,email_live').eq('branch_id', state.branchId).maybeSingle());
+      const es = await q(sb.from('sage_settings').select('email_from,email_from_name,email_live,email_subject,email_body,email_redirect').eq('branch_id', state.branchId).maybeSingle());
       const fromName = h('input', { value: (es && es.email_from_name) || 'Accounts - Daily Fruit', maxlength: 80 });
       const fromAddr = h('input', { type: 'email', value: (es && es.email_from) || 'accounts@dailyfruit.co.za' });
       const liveBox = h('input', { type: 'checkbox', checked: !!(es && es.email_live) });
       const mailMsg = h('span', { class: 'muted small' });
+      // The e-mail's subject + text (NULL = the standard, same as the server's MAIL_SUBJECT / MAIL_BODY in trays.ts).
+      const subj = h('input', { value: (es && es.email_subject) || MAIL_SUBJECT, maxlength: 200, style: 'width:100%' });
+      const body = h('textarea', { rows: 11, maxlength: 3000, style: 'width:100%;font:inherit' }, (es && es.email_body) || MAIL_BODY);
       parts.push(h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'E-mailing quotes and invoices'),
         h('div', { class: 'small muted' }, 'Each Sage document in Invoicing has "✉ E-mail…": Sage\'s own PDF goes out from this sender (an address @dailyfruit.co.za); replies come back to it.'),
         h('div', { class: 'grid2' }, field('Sender name', fromName), field('Sender address', fromAddr)),
         h('label', { class: 'small' }, liveBox, ' Send to customers (off: tests only)'),
+        es && es.email_redirect ? h('div', { class: 'warntext small' }, `Safety: every e-mail goes ONLY to ${es.email_redirect} (not to customers), with the real recipients on its first line.`) : null,
+        field('Subject', subj), field('Text of the e-mail', body),
+        h('div', { class: 'small muted' }, 'Words in curly brackets are filled in for each e-mail: ', MAIL_WORDS.map((w, i) => [i ? ', ' : '', h('b', {}, `{${w[0]}}`), ' ' + w[1]]),
+          '. ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); subj.value = MAIL_SUBJECT; body.value = MAIL_BODY; mailMsg.textContent = 'Standard text put back - press Save to keep it.'; } }, 'Put the standard text back')),
         h('div', { class: 'btns' }, h('button', { class: 'primary', onclick: async (e) => {
           const addr = fromAddr.value.trim().toLowerCase();
           if (!/^[^@\s<>]+@dailyfruit\.co\.za$/.test(addr)) { mailMsg.textContent = 'The sender must be an address @dailyfruit.co.za.'; return; }
+          const sv = subj.value.replace(/\s+/g, ' ').trim(), bv = body.value.replace(/\r\n?/g, '\n').trim();
+          if (!sv || !bv) { mailMsg.textContent = 'The subject and the text cannot be empty (use "Put the standard text back").'; return; }
+          const unknown = [...new Set([...(sv + bv).matchAll(/\{(\w+)\}/g)].map((m) => m[1]).filter((w) => !MAIL_WORDS.some((x) => x[0] === w)))];
+          if (unknown.length) { mailMsg.textContent = `Not a fill-in word: ${unknown.map((w) => `{${w}}`).join(', ')} (check the spelling; capitals matter).`; return; }
           if (liveBox.checked && !(es && es.email_live) && !confirm('Switch on e-mailing to customers? From now on "Send to the client" e-mails the real customer.')) return;
           e.target.disabled = true; mailMsg.textContent = 'Saving…';
-          try { await q(sb.from('sage_settings').update({ email_from_name: fromName.value.trim() || 'Accounts - Daily Fruit', email_from: addr, email_live: liveBox.checked }).eq('branch_id', state.branchId));
+          try { await q(sb.from('sage_settings').update({ email_from_name: fromName.value.trim() || 'Accounts - Daily Fruit', email_from: addr, email_live: liveBox.checked,
+            email_subject: sv === MAIL_SUBJECT ? null : sv, email_body: bv === MAIL_BODY ? null : bv }).eq('branch_id', state.branchId));
             if (es) es.email_live = liveBox.checked; mailMsg.textContent = liveBox.checked ? 'Saved: customers can be e-mailed.' : 'Saved: tests only.'; }
           catch (err) { fail(err); mailMsg.textContent = ''; } finally { e.target.disabled = false; }
         } }, 'Save e-mail settings'), mailMsg)));
@@ -2697,6 +2709,12 @@ function sendPicked(rows, after) {
 
 // Void a Sage document in the app (admins): it was deleted in Sage, or never made. The log keeps it; its deliveries are
 // "still to send" again.
+// The standard e-mail text: keep in step with MAIL_SUBJECT / MAIL_BODY in the server (dailyfruit-ops trays.ts).
+const MAIL_SUBJECT = '{Document} {number} from {company}';
+const MAIL_BODY = 'Dear {name},\n\nPlease find attached {document} {number} for {period}, total {total}.\n\n' +
+  'Please contact us should you have any queries.\n\nRegards\n{sender}\n{company}\n{email}';
+const MAIL_WORDS = [['name', "the client's contact"], ['document', 'quote / tax invoice'], ['Document', 'Quote / Tax invoice'], ['number', 'e.g. QUO0000091'],
+  ['period', 'e.g. December 2026'], ['total', 'e.g. R2,007.00'], ['company', 'the Sage company'], ['sender', 'the sender name'], ['email', 'the sender address']];
 // E-mail one Sage document (Shane, 16 Dec 2026): Sage's own PDF, unchanged, from the branch's sender (Accounts - Daily Fruit
 // <accounts@dailyfruit.co.za>). Tests go to any address; the client only once "Send to customers" is on in Sage setup.
 async function emailDoc(d, r) {
@@ -2704,14 +2722,14 @@ async function emailDoc(d, r) {
   const dlg = dialog(`E-mail ${docName(d.kind)} ${d.number}`, body, [{ label: 'Close' }]);
   try {
     const [set, acc, sent] = await Promise.all([
-      q(sb.from('sage_settings').select('email_from,email_from_name,email_live').eq('branch_id', state.branchId).maybeSingle()),
+      q(sb.from('sage_settings').select('email_from,email_from_name,email_live,email_redirect').eq('branch_id', state.branchId).maybeSingle()),
       r.account_id ? q(sb.from('accounts').select('name,invoice_email').eq('id', r.account_id).maybeSingle()) : null,
       q(sb.from('sage_doc_emails').select('*').eq('sage_doc_id', d.id).order('asked_at', { ascending: false }))]);
     const from = set ? `${set.email_from_name} <${set.email_from}>` : '';
     const msg = h('div', { class: 'muted small' });
     const go = async (btn, payload, what) => {
       btn.disabled = true; msg.textContent = 'Getting the PDF from Sage and sending…'; msg.className = 'muted small';
-      try { const x = await traysSage('email', { doc_id: d.id, ...payload }); toast(`${docName(d.kind)} ${d.number} e-mailed to ${x.to.join(', ')}${x.test ? ' (test)' : ''}`); dlg.close(); }
+      try { const x = await traysSage('email', { doc_id: d.id, ...payload }); toast(`${docName(d.kind)} ${d.number} e-mailed to ${x.to.join(', ')}${x.redirected ? ` (instead of ${x.redirected.join(', ')})` : x.test ? ' (test)' : ''}`); dlg.close(); }
       catch (err) { msg.textContent = err.message || String(err); msg.className = 'warntext small'; btn.disabled = false; }
     };
     const testTo = h('input', { type: 'email', value: (state.session && state.session.user && state.session.user.email) || '', style: 'min-width:260px' });
@@ -2723,6 +2741,7 @@ async function emailDoc(d, r) {
         clientTo ? h('div', { class: 'btns' }, h('button', { class: 'primary', onclick: (e) => { if (confirm(`E-mail ${docName(d.kind)} ${d.number} to ${clientTo}?`)) go(e.target, {}, 'client'); } }, 'Send to the client')) : null)
       : h('div', { class: 'small muted' }, 'Sending to customers is switched off (Invoicing → ⚙ Sage setup → E-mailing), so only tests go out.');
     body.replaceChildren(
+      set && set.email_redirect ? h('div', { class: 'warntext' }, `Safety: this e-mail goes ONLY to ${set.email_redirect}, not to the client.`) : null,
       h('div', { class: 'small muted' }, `From ${from}, replies to ${set ? set.email_from : ''}. Attached: Sage's own PDF of ${d.number}, exactly as Sage makes it.`),
       live,
       h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Test'), h('div', { class: 'btns' }, testTo, testBtn)),
