@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-16.6';   // also in version.json: bump BOTH on every release
+const APP_VERSION = '2026-12-16.8';   // also in version.json: bump BOTH on every release
 
 // "A new version — Reload" (Shane, 16 Dec 2026: updates did not show; browsers keep app.js for ~10 minutes and an open tab keeps
 // its copy). version.json is checked when the tab comes back into view and every 5 minutes; Reload fetches the files fresh first.
@@ -2162,9 +2162,9 @@ async function viewHolidays(main) {
 // (public.invoices_due / invoice_lines_due). They go to the branch's own Sage company (packing function, action traysSage),
 // as QUOTES while this is being built; tax invoices once it works. Creator / Books stays the real invoicing until 1 March 2027.
 // ------------------------------------------------------------------------------------------------
-const INV_FREQ = [['daily', 'Every delivery day'], ['weekly', 'Weekly (Mon–Fri)'], ['monthly', 'Monthly'], ['manual', 'By hand']];
+const INV_FREQ = [['daily', 'Every delivery day'], ['weekly', 'Weekly (Mon–Fri)'], ['monthly', 'Monthly']];
 const invFreqLabel = (f) => (INV_FREQ.find((x) => x[0] === f) || [f, f])[1];
-const INV_PER = { daily: 'each delivery day', weekly: 'a week', monthly: 'a month', manual: 'a month, by hand' };
+const INV_PER = { daily: 'each delivery day', weekly: 'a week', monthly: 'a month' };
 const invMonth = (iso) => new Date(iso + 'T12:00:00Z').toLocaleDateString('en-ZA', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 // Weekly periods run Saturday to Friday (a rare weekend delivery lands on the next Friday's invoice): shown as Mon – Fri.
 const invPeriod = (r) => r.frequency === 'daily' ? shortDay(r.period_from)
@@ -2207,8 +2207,8 @@ function sendToSage(rows, again, after) {
   const status = h('div', { class: 'muted' }, 'Starting…');
   const bar = h('progress', { max: rows.length, value: 0, style: 'width:100%' });
   const tb = h('tbody');
-  let stop = false, made = 0, skipped = 0, failed = 0;
-  const dlg = dialog(`Sending ${rows.length} to Sage as quotes`, h('div', {}, status, bar, h('div', { class: 'tablewrap', style: 'max-height:50vh;overflow:auto;margin-top:8px' },
+  let stop = false, made = 0, skipped = 0, failed = 0, mailed = 0, unmailed = 0;
+  const dlg = dialog(`Sending ${rows.length}: quote${rows.length === 1 ? '' : 's'} made in Sage and e-mailed`, h('div', {}, status, bar, h('div', { class: 'tablewrap', style: 'max-height:50vh;overflow:auto;margin-top:8px' },
     h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Client'), h('th', {}, 'Period'), h('th', {}, 'Result'))), tb))),
   [{ label: 'Stop', run: () => { stop = true; status.textContent = 'Stopping after this batch…'; return false; } }, { label: 'Close' }]);
   dlg.classList.add('wide');
@@ -2226,17 +2226,19 @@ function sendToSage(rows, again, after) {
       status.textContent = `Sending… ${made + skipped + failed} of ${rows.length} done`;
       const batch = queue.slice(0, 20);
       let d;
-      try { d = await traysSage('push', { invoices: batch, again: !!again }); }
+      try { d = await traysSage('push', { invoices: batch, again: !!again, email: true }); }
       catch (err) { status.replaceChildren(h('span', { class: 'warntext' }, err.message || String(err))); return; }
       recent.push([Date.now(), d.calls || 0]);
       for (const x of d.results) {
         const r = byKey.get(x.key + '|' + x.from) || {};
-        if (x.number) made++; else if (x.skipped) skipped++; else failed++;
+        if (x.number) { made++; if (x.mailedTo) mailed++; else unmailed++; } else if (x.skipped) skipped++; else failed++;
         tb.append(h('tr', {}, h('td', {}, label(r)), h('td', {}, invPeriod(r)),
           h('td', {}, x.number ? [h('b', {}, `Quote ${x.number}`), ` · ${money(x.total)} · ${x.deliveries} deliver${x.deliveries === 1 ? 'y' : 'ies'}`, x.earlier ? ` (the rest after ${x.earlier})` : '',
             x.customerCreated ? h('span', { class: 'badge' }, 'new Sage customer') : null,
             x.itemsMade ? h('span', { class: 'badge' }, `${x.itemsMade} new Sage item${x.itemsMade === 1 ? '' : 's'}`) : null,
-            x.check ? h('div', { class: 'warntext small' }, x.check) : null]
+            x.check ? h('div', { class: 'warntext small' }, x.check) : null,
+            x.mailedTo ? h('div', { class: 'small' }, `✉ e-mailed to ${x.mailedTo.join(', ')}${x.redirected ? ` (safety: instead of ${x.redirected.join(', ')})` : ''}`)
+              : h('div', { class: 'warntext small' }, `✉ ${x.mailError || 'not e-mailed'} - use "✉ E-mail…" on the invoice once fixed`)]
             : x.skipped ? h('span', { class: 'muted' }, `not sent again: ${x.skipped}`) : h('span', { class: 'warntext' }, x.error))));
       }
       bar.value = made + skipped + failed;
@@ -2244,7 +2246,7 @@ function sendToSage(rows, again, after) {
       queue = [...(d.remaining || []), ...queue.slice(batch.length)].filter((x) => !done.has(x.key + '|' + x.from));
       if (d.stopped) { status.replaceChildren(h('span', { class: 'warntext' }, d.stopped)); return; }
     }
-    status.replaceChildren(h('b', {}, `${made} quote${made === 1 ? '' : 's'} made in ${'Sage'}`), skipped ? ` · ${skipped} already there` : '',
+    status.replaceChildren(h('b', {}, `${made} quote${made === 1 ? '' : 's'} made in Sage, ${mailed} e-mailed`), unmailed ? h('span', { class: 'warntext' }, ` · ${unmailed} not e-mailed (see why below)`) : '', skipped ? ` · ${skipped} already there` : '',
       failed ? h('span', { class: 'warntext' }, ` · ${failed} not sent (see why below)`) : '', stop && queue.length ? ` · stopped, ${queue.length} not sent` : '');
   })();
 }
@@ -2635,7 +2637,7 @@ async function invoicePreview(r, after) {
   const body = h('div', {}, loading());
   const acts = [{ label: 'Close' }];
   if (isAdmin() && r.account_id && (r.open_deliveries > 0 || r.checking > 0)) {
-    acts.unshift({ label: r.checking && !r.open_deliveries ? 'Send again (after checking Sage)' : (r.docs || []).length ? `Send the rest to Sage (${money(r.open_incl)})` : 'Send to Sage as a quote', class: 'primary',
+    acts.unshift({ label: r.checking && !r.open_deliveries ? 'Send again (after checking Sage)' : (r.docs || []).length ? `Send the rest (${money(r.open_incl)}): Sage + e-mail` : 'Send: make in Sage + e-mail', class: 'primary',
       run: () => { if (sendPicked([r], after) === false) return false; } });
   }
   const dlg = dialog(`Invoice · ${r.account_name || r.location_name} · ${invPeriod(r)}`, body, acts); dlg.classList.add('wide');
@@ -2693,6 +2695,7 @@ async function invoicePreview(r, after) {
 // are early (before their invoice day) or got no clear answer from Sage last time. Returns false when nothing was sent.
 function sendPicked(rows, after) {
   const today = isoToday();
+  if (!confirm(`Make ${rows.length === 1 ? 'this quote' : rows.length + ' quotes'} in Sage and e-mail ${rows.length === 1 ? 'it to the client' : 'each to its client'}?`)) return false;
   const early = rows.filter((r) => r.open_deliveries > 0 && r.ready_on > today);
   if (early.length && !confirm(`${early.length === rows.length ? (rows.length === 1 ? 'This is' : 'These are') : early.length + ' of these are'} before the invoice day (sent early, e.g. the customer asked). `
     + 'Deliveries added to the period afterwards are not on it: they show as "still to send" and go on another quote. Send now?')) return false;
@@ -2935,8 +2938,8 @@ async function viewInvoicing(main) {
   const search = h('input', { type: 'search', placeholder: 'Search company or client', value: state.invSearch || '' });
   const showBar = h('span', { class: 'seg' }, [['', 'All'], ['open', 'Still to send'], ['sent', 'In Sage']].map(([v, l]) =>
     h('button', { 'data-v': v, onclick: () => { state.invShow = v; draw(); } }, l)));
-  const sendBtn = h('button', { class: 'primary', disabled: true, onclick: () => sendPicked(due.filter((r) => picked.has(k(r))), reload) }, 'Send to Sage as quotes');
-  const updSend = () => { sendBtn.disabled = !picked.size; sendBtn.textContent = picked.size ? `Send ${picked.size} to Sage as quote${picked.size === 1 ? '' : 's'}` : 'Send to Sage as quotes'; };
+  const sendBtn = h('button', { class: 'primary', disabled: true, onclick: () => sendPicked(due.filter((r) => picked.has(k(r))), reload) }, 'Send: Sage + e-mail');
+  const updSend = () => { sendBtn.disabled = !picked.size; sendBtn.textContent = picked.size ? `Send ${picked.size}: Sage + e-mail` : 'Send: Sage + e-mail'; };
   const box = h('div');
   const section = (label, rows) => {
     const SHOW = 400;
@@ -2975,7 +2978,7 @@ async function viewInvoicing(main) {
       && (!s || `${r.company_name} ${r.account_name || ''} ${r.location_name || ''}`.toLowerCase().includes(s)));
     const parts = mode === 'overdue' ? (rows.length ? [section('Past the invoice day, not (all) in Sage', rows)] : [])
       : INV_FREQ.map(([f, l]) => [f, l, rows.filter((r) => r.frequency === f)]).filter(([, , list]) => list.length).map(([f, l, list]) =>
-        section([`${l}${f === 'monthly' || f === 'manual' ? ' · ' + invMonth(mStart) : ''}`,
+        section([`${l}${f === 'monthly' ? ' · ' + invMonth(mStart) : ''}`,
           h('button', { class: 'link small', style: 'margin-left:10px', onclick: () => freqDialog(f) }, 'change clients\' invoicing')], list));
     box.replaceChildren(...(parts.length ? parts : [h('div', { class: 'panel' }, h('div', { class: 'empty' },
       mode === 'overdue' ? 'Nothing overdue: every invoice past its invoice day is in Sage.' : due.length ? 'No invoices match this filter.' : 'No deliveries to invoice in this month.'))]));
@@ -2985,7 +2988,7 @@ async function viewInvoicing(main) {
     h('div', { class: 'help muted' }, mode === 'overdue'
       ? 'Invoices whose invoice day has passed and that still have deliveries on no Sage quote. Nothing may stay here: send them (or fix why they cannot go).'
       : ['Every invoice of the month, split by how the client is invoiced: every delivery day (invoice day = the working day before, so it goes with the delivery), ',
-        'weekly (Monday to Friday, invoice day Friday), monthly or by hand (invoice day = the last day of the month). Any invoice can be sent early when the customer asks: ',
+        'weekly (Monday to Friday, invoice day Friday) or monthly (invoice day = the last day of the month). Each send makes the quote in Sage and e-mails it to the client. Any invoice can be sent early when the customer asks: ',
         'deliveries added afterwards show as "still to send" and go on another quote. Once the invoice day has passed, anything not in Sage shows as overdue. ',
         sageSet ? `Quotes go to Sage (${sageSet.company_name}) while this is being built. ` : 'Sage is not set up for this branch yet (⚙ Sage setup). ',
         'Zoho Creator / Books still makes the real invoices until 1 March 2027. Tap an invoice to see its lines.']),
