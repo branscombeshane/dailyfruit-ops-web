@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-15.7';
+const APP_VERSION = '2026-12-16.1';
 
 const sb = window.supabase.createClient(window.DFO_CONFIG.url, window.DFO_CONFIG.publishableKey, {
   auth: { flowType: 'implicit', persistSession: true, detectSessionInUrl: true },
@@ -2489,6 +2489,22 @@ async function sageSetup(after) {
     const parts = [h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Sage company for this branch'), field('Tray invoices go to', coSel), coMsg,
       d.company ? h('div', { class: 'small muted' }, `Making: ${d.company.docKind === 'invoice' ? 'tax invoices' : 'quotes (while this is being built; tax invoices later)'}.`) : null)];
     if (d.company) {
+      // Bank details: Sage's API leaves a document's Notes box empty (Sage's own default note is not used), so the app writes them.
+      const ss = await q(sb.from('sage_settings').select('bank_details').eq('branch_id', state.branchId).maybeSingle());
+      const bank = h('textarea', { rows: 5, maxlength: 400, style: 'width:100%;font:inherit', placeholder: 'e.g.\nBank: FNB\nAccount name: Daily Fruit Jhb Pty Ltd\nAccount number: ...\nBranch code: ...\nReference: the quote / invoice number' }, (ss && ss.bank_details) || '');
+      const bankMsg = h('span', { class: 'muted small' });
+      bank.addEventListener('change', () => {
+        const was = bank.value, now = was.split(/\r?\n/).map(sageClean).filter(Boolean).join('\n');
+        if (now !== was.trim()) { bank.value = now; bankMsg.textContent = 'Changed so Sage takes it. ' + SAGE_CHARS; }
+      });
+      parts.push(h('div', { class: 'wsec' }, h('div', { class: 'wtitle' }, 'Bank details on every quote and invoice'),
+        h('div', { class: 'small muted' }, 'Printed in the Notes box of every document this branch sends to Sage, under the period (Sage does not add its own default note to documents the app makes).'),
+        bank, h('div', { class: 'btns' }, h('button', { class: 'primary', onclick: async (e) => {
+          const v = bank.value.split(/\r?\n/).map(sageClean).filter(Boolean).join('\n');
+          e.target.disabled = true; bankMsg.textContent = 'Saving…';
+          try { await q(sb.from('sage_settings').update({ bank_details: v || null }).eq('branch_id', state.branchId)); bank.value = v; bankMsg.textContent = v ? 'Saved: the next quote carries them.' : 'Saved (no bank details).'; }
+          catch (err) { fail(err); bankMsg.textContent = ''; } finally { e.target.disabled = false; }
+        } }, 'Save bank details'), bankMsg)));
       // Products -> Sage items.
       const items = new Map(d.items.map((i) => [i.code.trim().toLowerCase(), i]));
       const byDesc = new Map(d.items.map((i) => [i.description.trim().toLowerCase(), i]));
