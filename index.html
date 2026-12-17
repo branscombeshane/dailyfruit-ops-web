@@ -517,6 +517,13 @@
   .chip.none .cn { color: var(--warn); }
   .chip.empty .cn { color: var(--muted); font-weight: 400; }
   .chip.all { border-style: dashed; }
+  .schedsearch { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+  .schedsearch input[type=search] { flex: 0 1 380px; min-width: 220px; }
+  .schedsearch .sinfo { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+  .chip.hit { border-color: var(--brand); }
+  .chip.nohit { opacity: .45; }
+  .hitn { color: var(--brand); font-size: 12px; font-weight: 600; }
+  table.week td.hit { background: var(--brand-soft); }
   .strip.moving .chip:not(:disabled):hover { background: var(--brand); color: #fff; border-color: var(--brand); }
   .strip.moving .chip:not(:disabled):hover .cn, .strip.moving .chip:not(:disabled):hover .cc { color: #fff; }
   .chip.drop { outline: 3px dashed var(--brand); }

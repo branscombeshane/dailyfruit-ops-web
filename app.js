@@ -3,7 +3,7 @@
  * what each signed-in staff member can see and change. Never put a secret key in this repo. */
 'use strict';
 
-const APP_VERSION = '2026-12-16.14';   // also in version.json: bump BOTH on every release
+const APP_VERSION = '2026-12-17.1';   // also in version.json: bump BOTH on every release
 
 // "A new version — Reload" (Shane, 16 Dec 2026: updates did not show; browsers keep app.js for ~10 minutes and an open tab keeps
 // its copy). version.json is checked when the tab comes back into view and every 5 minutes; Reload fetches the files fresh first.
@@ -41,7 +41,7 @@ const TABS = [
   ['schedule', 'Delivery schedule'], ['vehicles', 'Vehicles'], ['invoicing', 'Invoicing'], ['holidays', 'Public holidays'], ['schools', 'Schools', 'schools'], ['staff', 'Users', 'admin'],
 ];
 
-const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, custFilter: '', custSort: 'name', custSearch: '', openLocs: new Set(), stockFrom: null, stockTo: null, prodFilter: 'active', prodSort: 'ordered', prodSearch: '' };
+const state = { session: null, me: null, branches: [], branchId: null, tab: 'home', date: null, dashMonth: null, focusVehicle: null, schedMode: 'day', dayOnly: false, selected: new Set(), openTrucks: null, openTruck: null, productsSub: 'products', itemFilter: 'all', companyId: null, custFilter: '', custSort: 'name', custSearch: '', openLocs: new Set(), stockFrom: null, stockTo: null, prodFilter: 'active', prodSort: 'ordered', prodSearch: '', schedSearch: '' };
 
 // ------------------------------------------------------------------------------------------------
 // Small helpers
@@ -310,6 +310,10 @@ async function viewSchedule(main) {
   const vehName = new Map(vehicles.map((v) => [v.id, `(${v.number}) ${v.name}`]));
   for (const r of rows) if (r.vehicle_id && !vehName.has(r.vehicle_id)) vehName.set(r.vehicle_id, `(${r.vehicle_number}) ${r.vehicle_name}`);
   const truckName = (id) => (id ? vehName.get(id) : NO_TRUCK);
+  const stText = new Map(stopList.map((st) => [st.key, [st.company, st.location, st.address, locNotes.get(st.loc),
+    ...st.items.flatMap((r) => [r.product_name, r.notes])].filter(Boolean).join(' | ').toLowerCase()]));
+  const hit = (st) => { const w = schedWords(); return w.length > 0 && w.every((x) => stText.get(st.key).includes(x)); };
+  const hitsOf = (vid) => (byTruck.get(vid) || []).filter(hit).length;
   // Selected stops survive a reload only if they are still on the page.
   for (const k of [...state.selected]) if (!stopList.some((st) => st.key === k)) state.selected.delete(k);
 
@@ -347,19 +351,19 @@ async function viewSchedule(main) {
     h('span', { class: 'trays' }, st.trays), arrows);
     return row;
   };
-  const card = (vid, alone) => {
+  const card = (vid, alone, only) => {
     const list = byTruck.get(vid) || [];
     const name = truckName(vid);
     const trays = list.reduce((s2, st) => s2 + st.trays, 0);
     const desc = vid ? (vehicles.find((v) => v.id === vid) || {}).description : '';
     const open = alone || vid === 0 || list.length > 0;
-    const body = list.length ? h('div', { class: 'stops' }, list.map((st, i) => stopRow(st, list, i)))
+    const body = list.length ? h('div', { class: 'stops' }, list.map((st, i) => (only && !only(st) ? null : stopRow(st, list, i))))
       : h('div', { class: 'empty small' }, vid ? 'No stops' : 'Every customer is on a truck ✓');
     const el = h('details', { class: 'truck' + (vid ? '' : ' none') + (list.length ? '' : ' empty-truck'), open, 'data-veh': name,
       ondragover: (e) => { e.preventDefault(); el.classList.add('drop'); }, ondragleave: () => el.classList.remove('drop'),
       ondrop: (e) => { e.preventDefault(); el.classList.remove('drop'); let keys = []; try { keys = JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return; } doMove(keys, vid).catch(fail); } },
     h('summary', {}, h('b', {}, name), desc ? h('span', { class: 'muted hide-sm' }, desc) : null, h('span', { class: 'spacer' }),
-      h('span', { class: 'muted' }, `${list.length} stop${list.length === 1 ? '' : 's'} · ${trays} trays`)), body);
+      h('span', { class: 'muted' }, (only ? `${list.filter(only).length} of ` : '') + `${list.length} stop${list.length === 1 ? '' : 's'} · ${trays} trays`)), body);
     return el;
   };
   const noTruck = (byTruck.get(0) || []);
@@ -375,20 +379,27 @@ async function viewSchedule(main) {
   if (state.openTruck !== 'all' && !(state.openTruck === 0 ? true : byTruck.has(state.openTruck))) state.openTruck = null;
   if (state.openTruck == null) state.openTruck = noTruck.length ? 0 : (truckIds.find((id) => (byTruck.get(id) || []).length) ?? 0);
 
+  // Search: shows the matching stops on every truck (tick them and tap a truck to move them as usual).
+  const sInfo = h('span', { class: 'muted sinfo' });
+  let sTimer = 0;
+  const sIn = h('input', { type: 'search', placeholder: 'Search customer, location, address or product…', value: state.schedSearch || '',
+    oninput: () => { clearTimeout(sTimer); sTimer = setTimeout(() => { state.schedSearch = sIn.value; renderList(); renderStrip(); }, 150); } });
   // The truck strip (stays at the top): tap a truck to see its stops, or - with customers ticked - to move them there.
   const strip = h('div', { class: 'strip' });
   const listBox = h('div', { class: 'truckview' });
   const chip = (vid) => {
     const list = byTruck.get(vid) || [];
     const trays = list.reduce((s2, st) => s2 + st.trays, 0);
-    const el = h('button', { class: 'chip' + (vid === 0 ? ' none' : '') + (list.length ? '' : ' empty') + (state.openTruck === vid ? ' active' : ''),
+    const searching = schedWords().length > 0, hits = searching ? hitsOf(vid) : 0;
+    const el = h('button', { class: 'chip' + (vid === 0 ? ' none' : '') + (list.length ? '' : ' empty') + (!searching && state.openTruck === vid ? ' active' : '')
+      + (searching ? (hits ? ' hit' : ' nohit') : ''),
       onclick: () => {
         if (state.selected.size) { el.disabled = true; doMove([...state.selected], vid).catch((err) => { el.disabled = false; fail(err); }); return; }
-        state.openTruck = vid; renderList(); renderStrip();
+        state.openTruck = vid; if (schedWords().length) { state.schedSearch = ''; sIn.value = ''; } renderList(); renderStrip();
       },
       ondragover: (e) => { e.preventDefault(); el.classList.add('drop'); }, ondragleave: () => el.classList.remove('drop'),
       ondrop: (e) => { e.preventDefault(); el.classList.remove('drop'); let keys = []; try { keys = JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return; } doMove(keys, vid).catch(fail); } },
-    h('span', { class: 'cn' }, truckName(vid)), h('span', { class: 'cc' }, list.length ? `${list.length} · ${trays}` : '–'),
+    h('span', { class: 'cn' }, truckName(vid)), h('span', { class: 'cc' }, list.length ? `${list.length} · ${trays}` : '–', hits ? h('b', { class: 'hitn' }, ` 🔍 ${hits}`) : null),
     state.selected.size ? h('span', { class: 'mv' }, vid === 0 ? 'Take off truck' : 'Move here →') : null);
     return el;
   };
@@ -403,11 +414,21 @@ async function viewSchedule(main) {
         h('label', { class: 'dayonly' }, dayOnly, ` This day only${state.dayOnly || window.innerWidth <= 700 ? '' : ` (otherwise every ${weekdayName(state.date)})`}`),
         n ? h('button', { onclick: () => { state.selected.clear(); renderList(); renderStrip(); } }, window.innerWidth <= 700 ? '✕' : 'Clear selection') : null),
       h('div', { class: 'chips' }, chip(0), truckIds.map(chip),
-        n ? null : h('button', { class: 'chip all' + (state.openTruck === 'all' ? ' active' : ''), onclick: () => { state.openTruck = 'all'; renderList(); renderStrip(); } },
+        n ? null : h('button', { class: 'chip all' + (state.openTruck === 'all' && !schedWords().length ? ' active' : ''), onclick: () => { state.openTruck = 'all'; if (schedWords().length) { state.schedSearch = ''; sIn.value = ''; } renderList(); renderStrip(); } },
           h('span', { class: 'cn' }, 'All trucks'), h('span', { class: 'cc' }, `${stopList.length} · ${live.reduce((s2, r) => s2 + r.quantity, 0)}`))));
   };
   const renderList = () => {
-    if (state.openTruck === 'all') { listBox.replaceChildren(card(0), ...truckIds.map(card)); return; }
+    if (schedWords().length) {
+      const vids = [0, ...truckIds].filter((vid) => hitsOf(vid) > 0);
+      const n = stopList.filter(hit).length;
+      sInfo.replaceChildren(n ? `${n} customer${n === 1 ? '' : 's'} on this day` : 'No customer on this day matches',
+        h('button', { class: 'link', onclick: otherDaysDialog }, 'Other days…'));
+      listBox.replaceChildren(...(vids.length ? vids.map((vid) => card(vid, true, hit))
+        : [h('div', { class: 'empty' }, `Nothing on ${niceDate(state.date)} matches "${state.schedSearch.trim()}". `, h('button', { class: 'link', onclick: otherDaysDialog }, 'Search other days'))]));
+      return;
+    }
+    sInfo.replaceChildren();
+    if (state.openTruck === 'all') { listBox.replaceChildren(card(0), ...truckIds.map((id) => card(id))); return; }
     const vid = state.openTruck;
     const list = byTruck.get(vid) || [];
     const allBox = h('input', { type: 'checkbox', checked: list.length > 0 && list.every((st) => state.selected.has(st.key)),
@@ -431,6 +452,7 @@ async function viewSchedule(main) {
       tile('Stops', stopList.length, () => locationsDialog(live, state.date)),
       tile(NO_TRUCK, noTruck.length, () => { state.openTruck = 0; state.selected.clear(); renderList(); renderStrip(); strip.scrollIntoView({ behavior: 'smooth' }); }, noTruck.length ? 'warn' : ''),
       tile('Skipped', skipped.length, () => deliveriesDialog(`Skipped — ${niceDate(state.date)}`, skipped, truckName))),
+    h('div', { class: 'schedsearch' }, sIn, sInfo),
     strip,
     h('div', { class: 'help muted' }, 'Tick customers (or drag them onto a truck in the strip), then tap the truck. ▲▼ sets the stop order. Tap a product to change its quantity, notes or skip it.'),
     listBox,
@@ -671,18 +693,40 @@ async function viewScheduleWeek(main, toolbar) {
   }
   const rowsOf = [{ id: 0, label: NO_TRUCK }, ...vehicles.map((v) => ({ id: v.id, label: `(${v.number}) ${v.name}` }))];
   const tot = (day) => stops.filter((s2) => s2.delivery_date === day);
+  // Search: the week's matching customers per truck and day (🔍 n in the square); tapping it opens the day with the search kept.
+  // Only the table is redrawn while typing, so the search box keeps its place.
+  const sInfo = h('span', { class: 'muted sinfo' });
+  const tableBox = h('div', { class: 'panel' });
+  const draw = (found) => tableBox.replaceChildren(h('table', { class: 'week' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Truck'), days.map((day) => h('th', { class: 'num' + (day === state.date ? ' today' : '') },
+      new Date(day + 'T12:00:00Z').toLocaleDateString('en-ZA', { weekday: 'short', day: 'numeric', timeZone: 'UTC' }))))),
+    h('tbody', {}, rowsOf.map((v) => h('tr', { class: v.id ? '' : 'warnrow' }, h('td', {}, v.label), days.map((day) => {
+      const c = cell.get(v.id + '|' + day), f = found.get(v.id + '|' + day);
+      return h('td', { class: 'num click' + (c && !v.id ? ' warntext' : '') + (f ? ' hit' : ''), onclick: () => openDay(day, v.label) },
+        c ? [h('b', {}, c.n), h('div', { class: 'muted small' }, c.t)] : h('span', { class: 'muted' }, '–'), f ? h('div', { class: 'hitn' }, `🔍 ${f}`) : null);
+    })))),
+    h('tfoot', {}, h('tr', {}, h('th', {}, 'Total'), days.map((day) => { const l = tot(day);
+      return h('th', { class: 'num' }, l.length ? [h('b', {}, l.length), h('div', { class: 'muted small' }, l.reduce((s2, x) => s2 + x.total_qty, 0))] : '–'); })))));
+  let seq = 0;
+  const search = async () => {
+    const my = ++seq, found = new Map();
+    if (!schedWords().length) { sInfo.replaceChildren(); draw(found); return; }
+    sInfo.replaceChildren('Searching…');
+    const list = await schedSearchStops(days[0], days[6]);
+    if (my !== seq) return;
+    for (const x of list) { const k = x.vid + '|' + x.date; found.set(k, (found.get(k) || 0) + 1); }
+    sInfo.replaceChildren(list.length ? `${list.length} stop${list.length === 1 ? '' : 's'} this week` : 'Nothing this week matches',
+      h('button', { class: 'link', onclick: otherDaysDialog }, 'Other days…'));
+    draw(found);
+  };
+  let sTimer = 0;
+  const sIn = h('input', { type: 'search', placeholder: 'Search customer, location, address or product…', value: state.schedSearch || '',
+    oninput: () => { clearTimeout(sTimer); sTimer = setTimeout(() => { state.schedSearch = sIn.value; search().catch(fail); }, 350); } });
+  await search();
   main.replaceChildren(toolbar, holNote,
+    h('div', { class: 'schedsearch' }, sIn, sInfo),
     h('div', { class: 'help muted' }, 'Big number: stops; small number: trays. Tap a square to open that truck on that day.'),
-    h('div', { class: 'panel' }, h('table', { class: 'week' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Truck'), days.map((day) => h('th', { class: 'num' + (day === state.date ? ' today' : '') },
-        new Date(day + 'T12:00:00Z').toLocaleDateString('en-ZA', { weekday: 'short', day: 'numeric', timeZone: 'UTC' }))))),
-      h('tbody', {}, rowsOf.map((v) => h('tr', { class: v.id ? '' : 'warnrow' }, h('td', {}, v.label), days.map((day) => {
-        const c = cell.get(v.id + '|' + day);
-        return h('td', { class: 'num click' + (c && !v.id ? ' warntext' : ''), onclick: () => openDay(day, v.label) },
-          c ? [h('b', {}, c.n), h('div', { class: 'muted small' }, c.t)] : h('span', { class: 'muted' }, '–'));
-      })))),
-      h('tfoot', {}, h('tr', {}, h('th', {}, 'Total'), days.map((day) => { const l = tot(day);
-        return h('th', { class: 'num' }, l.length ? [h('b', {}, l.length), h('div', { class: 'muted small' }, l.reduce((s2, x) => s2 + x.total_qty, 0))] : '–'); }))))));
+    tableBox);
 }
 // A stat tile; with onClick it opens the records behind the number (Shane's rule: every tile is clickable).
 const tile = (label, value, onClick, cls) => h('div', { class: 'tile' + (onClick ? ' click' : '') + (cls ? ' ' + cls : ''),
@@ -690,6 +734,43 @@ const tile = (label, value, onClick, cls) => h('div', { class: 'tile' + (onClick
   onkeydown: onClick ? (e) => { if (e.key === 'Enter') onClick(); } : null },
 h('div', { class: 'label' }, label), h('div', { class: 'value' }, value));
 const NO_TRUCK = 'Not on a truck';
+// Delivery schedule search (Shane, 17 Dec 2026): every word must appear somewhere in the stop (customer, location, address,
+// product, notes). The same words go to the database for the week view and "Other days" (characters PostgREST's or() can't take dropped).
+const schedWords = () => (state.schedSearch || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+// Every scheduled delivery matching the search from `from` to `to`, one row per day + truck + location. The database gets the
+// longest word (characters PostgREST's or() can't take dropped); the other words are checked here.
+async function schedSearchStops(from, to) {
+  const words = schedWords(), longest = words.slice().sort((a, b) => b.length - a.length)[0].replace(/[%,()*\\"]/g, '');
+  const cols = ['company_name', 'location_name', 'location_address', 'product_name'];
+  const rows = await qAll(() => {
+    let query = sb.from('schedule_view').select('delivery_date,vehicle_id,vehicle_number,vehicle_name,location_id,company_name,location_name,location_address,product_name,quantity')
+      .eq('branch_id', state.branchId).eq('status', 'scheduled').gte('delivery_date', from).lte('delivery_date', to);
+    if (longest) query = query.or(cols.map((c) => `${c}.ilike.*${longest}*`).join(','));
+    return query.order('delivery_date').order('company_name');
+  });
+  const by = new Map();
+  for (const r of rows) {
+    const text = cols.map((c) => r[c] || '').join(' | ').toLowerCase();
+    if (!words.every((w) => text.includes(w))) continue;
+    const k = r.delivery_date + '|' + (r.vehicle_id || 0) + '|' + r.location_id;
+    if (!by.has(k)) by.set(k, { date: r.delivery_date, veh: vehicleKey(r), vid: r.vehicle_id || 0, company: r.company_name, location: r.location_name, trays: 0 });
+    by.get(k).trays += r.quantity;
+  }
+  return [...by.values()];
+}
+function otherDaysDialog() {
+  const from = addDays(isoToday(), -7), to = addDays(isoToday(), 56);
+  const box = h('div', { class: 'dlist' }, loading('Searching…'));
+  const dlg = dialog(`"${state.schedSearch.trim()}" — last week and the next 8 weeks`, box, [{ label: 'Close' }]);
+  dlg.classList.add('wide');
+  schedSearchStops(from, to).then((list) => {
+    box.replaceChildren(list.length ? h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Day'), h('th', {}, 'Truck'), h('th', {}, 'Customer'), h('th', { class: 'num' }, 'Trays'))),
+      h('tbody', {}, list.map((x) => h('tr', { class: 'click' + (x.date === state.date ? ' sel' : ''), onclick: () => { dlg.close(); openDay(x.date, x.veh); } },
+        h('td', {}, niceDate(x.date)), h('td', { class: x.vid ? '' : 'warntext' }, x.veh),
+        h('td', {}, x.company, h('div', { class: 'muted' }, x.location)), h('td', { class: 'num' }, x.trays)))))
+      : h('div', { class: 'empty' }, 'No deliveries match from ' + niceDate(from) + ' to ' + niceDate(to) + '.'));
+  }).catch((err) => box.replaceChildren(h('div', { class: 'empty' }, 'Could not search: ' + (err.message || err))));
+}
 const vehicleKey = (r) => (r.vehicle_id ? `(${r.vehicle_number}) ${r.vehicle_name}` : NO_TRUCK);
 
 // Deliveries as a table; on a phone the location and notes fold under the customer.
